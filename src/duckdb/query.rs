@@ -104,7 +104,7 @@ impl Query<'_> {
         mut consume: impl FnMut(RecordBatch) -> Result<()>,
     ) -> Result<QueryReport> {
         controlled(&self.session.connection, control, || {
-            // Validate native types before Arrow can erase information such as TIMETZ offsets.
+            // Check native types before streaming values through Arrow.
             schema(&self.session.connection, &self.sql, &self.parameters)?;
             let mut statement = self
                 .session
@@ -173,18 +173,22 @@ pub(crate) fn schema(
         schema
     };
     for index in 0..statement.column_count() {
-        if contains_timetz(&statement.column_logical_type(index)) {
-            return Err(Error::Unsupported(
-                "TIMETZ loses its offset in Arrow; cast it explicitly before reading",
-            ));
-        }
+        check_arrow_type(&statement.column_logical_type(index))?;
     }
     Ok(schema)
 }
 
-fn contains_timetz(data_type: &LogicalTypeHandle) -> bool {
-    data_type.id() == LogicalTypeId::TimeTZ
-        || (0..data_type.num_children()).any(|index| contains_timetz(&data_type.child(index)))
+fn check_arrow_type(data_type: &LogicalTypeHandle) -> Result<()> {
+    match data_type.id() {
+        LogicalTypeId::TimeTZ => Err(Error::Unsupported(
+            "TIMETZ loses its offset in Arrow; cast it explicitly before reading",
+        )),
+        LogicalTypeId::Hugeint | LogicalTypeId::UHugeint => Err(Error::Unsupported(
+            "Arrow Decimal128(38,0) cannot represent the full HUGEINT or UHUGEINT range; cast to VARCHAR to preserve all digits",
+        )),
+        _ => (0..data_type.num_children())
+            .try_for_each(|index| check_arrow_type(&data_type.child(index))),
+    }
 }
 
 pub(crate) fn controlled<T>(
@@ -230,6 +234,74 @@ pub(crate) fn controlled<T>(
 mod tests {
     use super::*;
     use crate::duckdb::test_session;
+
+    #[test]
+    fn native_128_bit_integer_schemas_are_rejected() {
+        let connection = Connection::open_in_memory().unwrap();
+        for (sql, value) in [
+            ("SELECT ?::UHUGEINT", u128::MAX.to_string()),
+            ("SELECT ?::HUGEINT", 10_i128.pow(38).to_string()),
+            ("SELECT ?::HUGEINT", (-10_i128.pow(38)).to_string()),
+            ("SELECT {'ids': [?::UHUGEINT]}", u128::MAX.to_string()),
+            ("SELECT ?::HUGEINT WHERE false", i128::MIN.to_string()),
+        ] {
+            assert!(
+                matches!(
+                    schema(&connection, sql, &[Value::Text(value)]),
+                    Err(Error::Unsupported(_))
+                ),
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires version-matched Spatial/httpfs extensions"]
+    fn native_128_bit_integers_require_an_explicit_cast_for_arrow_output() {
+        use crate::duckdb::arrow::{array::AsArray, datatypes::Decimal128Type};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = test_session(directory.path());
+        let control = Control::default();
+        let max = u128::MAX.to_string();
+        let result = session
+            .query("SELECT ?::UHUGEINT", [Value::Text(max.clone())])
+            .for_each_batch(&control, |batch| {
+                panic!("UHUGEINT reached the consumer: {:?}", batch.column(0));
+            });
+        assert!(matches!(result, Err(Error::Unsupported(_))));
+
+        let path = directory.path().join("ids.parquet");
+        let result = session
+            .query(
+                "SELECT 'POINT(0 0)'::GEOMETRY AS geom, {'ids': [?::HUGEINT]} AS attrs",
+                [Value::Text(i128::MIN.to_string())],
+            )
+            .write_geoparquet(&path, &control);
+        assert!(matches!(result, Err(Error::Unsupported(_))));
+        assert!(!path.exists());
+
+        let largest_decimal = 10_i128.pow(38) - 1;
+        let report = session
+            .query(
+                "SELECT ?::UHUGEINT::VARCHAR, ?::HUGEINT::DECIMAL(38,0)",
+                [
+                    Value::Text(max.clone()),
+                    Value::Text(largest_decimal.to_string()),
+                ],
+            )
+            .for_each_batch(&control, |batch| {
+                assert_eq!(batch.column(0).as_string::<i32>().value(0), max);
+                assert_eq!(
+                    batch.column(1).as_primitive::<Decimal128Type>().value(0),
+                    largest_decimal
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(report.rows, 1);
+        session.close().unwrap();
+    }
 
     #[test]
     #[ignore = "requires version-matched Spatial/httpfs extensions"]
