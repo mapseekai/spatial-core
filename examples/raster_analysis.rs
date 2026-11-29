@@ -1,3 +1,5 @@
+//! Run raster analysis on a fixture or a supplied input and inspect the result.
+
 use spatial_core::raster::{
     self, BuildOverviews, Calculate, ClearOverviews, ExpressionDialect, HistogramOptions,
     OverviewStorage, Reclassify, RefreshOverviews, Resampling, StatisticsMode, Unmatched,

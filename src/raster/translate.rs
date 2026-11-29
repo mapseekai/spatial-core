@@ -95,10 +95,17 @@ impl Translate {
         self
     }
     /// Run and explicitly close all datasets before returning.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Run with borrowed progress and cancellation control.
+    ///
+    /// # Errors
+    /// Returns an error for invalid bands, windows or scaling, an unsafe output path,
+    /// cancellation, or a GDAL opening, translation or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         self.resampling.validate_translate()?;
         let mut args = vec!["-of".into(), self.job.driver.clone()];

@@ -1,27 +1,28 @@
+//! Configure native GIS and optional DuckDB build inputs.
+
 use std::{env, path::PathBuf};
 
 fn main() {
     if env::var_os("CARGO_FEATURE_DUCKDB").is_some() {
-        println!("cargo:rerun-if-changed=src/duckdb/allocator.cpp");
+        let allocator_probe = "src/duckdb/native/allocator_probe.cpp";
+        println!("cargo:rerun-if-changed={allocator_probe}");
         cc::Build::new()
             .cpp(true)
             .std("c++17")
             .define("DUCKDB_STATIC_BUILD", None)
             .include(env::var_os("DEP_DUCKDB_INCLUDE").expect("bundled DuckDB headers"))
-            .file("src/duckdb/allocator.cpp")
+            .file(allocator_probe)
             .compile("spatial_core_duckdb_allocator");
     }
     let version =
         env::var("DEP_GDAL_VERSION_NUMBER").expect("gdal-sys must report the GDAL build version");
     println!("cargo:rustc-env=SPATIAL_CORE_GDAL_BUILD_VERSION={version}");
-    println!("cargo:rerun-if-changed=src/vector/overlay_sink.cpp");
+    let overlay_sink = "src/vector/native/overlay_sink.cpp";
+    println!("cargo:rerun-if-changed={overlay_sink}");
     println!("cargo:rerun-if-env-changed=GDAL_INCLUDE_DIR");
     println!("cargo:rerun-if-env-changed=GDAL_HOME");
     let mut native = cc::Build::new();
-    native
-        .cpp(true)
-        .std("c++17")
-        .file("src/vector/overlay_sink.cpp");
+    native.cpp(true).std("c++17").file(overlay_sink);
     if let Some(include) = env::var_os("GDAL_INCLUDE_DIR")
         .map(PathBuf::from)
         .or_else(|| env::var_os("GDAL_HOME").map(|home| PathBuf::from(home).join("include")))

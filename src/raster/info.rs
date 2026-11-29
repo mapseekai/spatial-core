@@ -26,9 +26,15 @@ pub enum StatisticsMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatisticsOrigin {
     /// Existing metadata; approximation is only known when recorded by the driver.
-    Cached { approximate: Option<bool> },
+    Cached {
+        /// Approximation flag from the driver, when recorded.
+        approximate: Option<bool>,
+    },
     /// Newly computed, possibly using samples.
-    Computed { approximate: bool },
+    Computed {
+        /// Whether the computation could use sampled pixels.
+        approximate: bool,
+    },
 }
 /// Numeric band statistics in stored pixel units.
 #[derive(Debug, Clone, PartialEq)]
@@ -196,10 +202,17 @@ impl Info {
         self
     }
     /// Inspect synchronously and close all native resources.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Outcome<RasterInfo>> {
         self.run_with(&mut Control::default())
     }
     /// Inspect with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for invalid band, histogram or metadata requests, unsupported
+    /// statistics modes for the data, cancellation, or a GDAL read or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Outcome<RasterInfo>> {
         if let Some(bands) = &self.bands {
             for &index in bands {

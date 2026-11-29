@@ -1,4 +1,4 @@
-use std::{sync::mpsc, thread, time::Duration};
+use std::{fmt, sync::mpsc, thread, time::Duration};
 
 use ::duckdb::{
     Connection,
@@ -16,10 +16,25 @@ use super::{Error, Result, Session, Value};
 #[derive(Default)]
 #[must_use]
 pub struct Control<'a> {
+    /// Cancellation token observed during execution and result delivery.
     pub cancellation: Option<&'a Cancellation>,
+    /// Maximum output row count, when configured.
     pub max_rows: Option<u64>,
     /// Cumulative Arrow buffer bytes for streaming; encoded file bytes for COPY.
     pub max_bytes: Option<u64>,
+}
+
+impl fmt::Debug for Control<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Control")
+            .field(
+                "cancelled",
+                &self.cancellation.map(Cancellation::is_cancelled),
+            )
+            .field("max_rows", &self.max_rows)
+            .field("max_bytes", &self.max_bytes)
+            .finish()
+    }
 }
 
 impl<'a> Control<'a> {
@@ -56,12 +71,16 @@ impl<'a> From<&'a Cancellation> for Control<'a> {
     }
 }
 
+/// Schema and totals for a completed batch query.
 #[derive(Debug, Clone)]
 pub struct QueryReport {
     /// Available even when the result has zero rows.
     pub schema: SchemaRef,
+    /// Rows successfully delivered to the consumer.
     pub rows: u64,
+    /// Arrow batches successfully delivered to the consumer.
     pub batches: u64,
+    /// Cumulative estimated Arrow array memory, in bytes.
     pub arrow_bytes: u64,
 }
 
@@ -74,7 +93,16 @@ pub struct Query<'a> {
     pub(crate) parameters: Vec<Value>,
 }
 
+impl fmt::Debug for Query<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Query")
+            .field("parameter_count", &self.parameters.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
+    /// Prepare a query description that borrows the session until consumed or dropped.
     pub fn query(
         &mut self,
         sql: impl Into<String>,
@@ -89,6 +117,11 @@ impl Session {
 }
 
 impl Query<'_> {
+    /// Bind the query and return its Arrow schema without consuming result batches.
+    ///
+    /// # Errors
+    /// Returns an error if cancellation is requested, DuckDB cannot bind the SQL
+    /// or parameters, or the result contains an unsupported type such as `TIMETZ`.
     pub fn schema(&mut self, control: &Control<'_>) -> Result<SchemaRef> {
         controlled(&self.session.connection, control, || {
             schema(&self.session.connection, &self.sql, &self.parameters)
@@ -98,6 +131,11 @@ impl Query<'_> {
     /// Consume one native Arrow batch at a time, without materializing a Vec.
     /// A callback can already have consumed a prefix when an error is returned;
     /// only an Ok report means the complete query succeeded. Panics unwind in Rust.
+    ///
+    /// # Errors
+    /// Returns an error for SQL or fetch failures, an unsupported type such as
+    /// `TIMETZ`, cancellation, an exceeded budget, or a consumer error.
+    /// A delivered prefix remains with the consumer.
     pub fn for_each_batch(
         self,
         control: &Control<'_>,
@@ -229,7 +267,7 @@ pub(crate) fn controlled<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::duckdb::test_session;
+    use crate::duckdb::session::test_session;
 
     #[test]
     #[ignore = "requires version-matched Spatial/httpfs extensions"]

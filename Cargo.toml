@@ -51,6 +51,10 @@ pkg-config = "0.3"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "time", "net", "io-util"] }
 uuid = { version = "1.26.1", features = ["v4", "fast-rng"] }
 
+[lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+
 [lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = "warn"
@@ -58,3 +62,5 @@ style = "warn"
 complexity = "warn"
 perf = "warn"
 undocumented_unsafe_blocks = "warn"
+allow_attributes = "warn"
+missing_errors_doc = "warn"

@@ -3,7 +3,7 @@ use crate::postgis::{
     EmptyInputPolicy, PostGisClient, Result, TableName, WriteControl, WriteLimits, WriteMode,
     options::TargetOptions, transaction,
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 /// Reusable vector options. Defaults preserve source CRS/names and create a new table.
 #[derive(Debug, Clone)]
@@ -104,6 +104,14 @@ pub struct PostGisVectorWriter<'a> {
     options: VectorWriteOptions,
 }
 
+impl fmt::Debug for PostGisVectorWriter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostGisVectorWriter")
+            .field("mode", &self.options.target.mode)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> PostGisVectorWriter<'a> {
     /// Configure a write with safe Create defaults.
     pub fn new(db: &'a PostGisClient, table: TableName) -> Self {
@@ -134,6 +142,8 @@ impl<'a> PostGisVectorWriter<'a> {
         self
     }
     /// Import one source; all postprocessing precedes COMMIT.
+    ///
+    /// Project a source layer with multiple geometry fields to one geometry field first.
     ///
     /// # Errors
     /// Returns typed validation/reader/database failures. Cancel then await to
@@ -187,6 +197,70 @@ mod tests {
             read_metadata,
         },
     };
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS test database"]
+    async fn multiple_geometry_fields_require_projection_before_writing() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(
+            directory.path().join("points.csv"),
+            "x1,y1,x2,y2,label\n1,2,3,4,sample\n",
+        )?;
+        let first = r#"<GeometryField name="first" encoding="PointFromColumns" x="x1" y="y1"><GeometryType>wkbPoint</GeometryType><SRS>EPSG:4326</SRS></GeometryField>"#;
+        let second = r#"<GeometryField name="second" encoding="PointFromColumns" x="x2" y="y2"><GeometryType>wkbPoint</GeometryType><SRS>EPSG:4326</SRS></GeometryField>"#;
+        let write_vrt = |filename, fields: &str| -> std::io::Result<_> {
+            let path = directory.path().join(filename);
+            std::fs::write(
+                &path,
+                format!(
+                    r#"<OGRVRTDataSource><OGRVRTLayer name="points">
+<SrcDataSource relativeToVRT="1">points.csv</SrcDataSource>
+<Field name="label" type="String"/>
+{fields}
+</OGRVRTLayer></OGRVRTDataSource>"#
+                ),
+            )?;
+            Ok(path)
+        };
+        let projected = write_vrt("projected.vrt", second)?;
+        let multiple = write_vrt("multiple.vrt", &format!("{first}\n{second}"))?;
+
+        let db = TestDb::new().await?;
+        let result = async {
+            let control = WriteControl::default();
+            let report = db
+                .vector("points")?
+                .write(VectorSource::new(projected), &control)
+                .await?;
+            assert_eq!(report.feature_count, 1);
+            let sql = format!(
+                "SELECT tableoid::text, ST_AsText(geom), label FROM {}",
+                db.table("points")?.sql()
+            );
+            let before = db.pool.get().await?.query_one(&sql, &[]).await?;
+            assert_eq!(before.get::<_, &str>(1), "POINT(3 4)");
+            assert_eq!(before.get::<_, &str>(2), "sample");
+
+            let error = db
+                .vector("points")?
+                .mode(WriteMode::ReplaceTable)
+                .write(VectorSource::new(multiple), &control)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.primary(), PostGisError::Unsupported(_)),
+                "{error:?}"
+            );
+            let after = db.pool.get().await?.query_one(&sql, &[]).await?;
+            assert_eq!(after.get::<_, &str>(0), before.get::<_, &str>(0));
+            assert_eq!(after.get::<_, &str>(1), "POINT(3 4)");
+            assert_eq!(after.get::<_, &str>(2), "sample");
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        db.cleanup().await?;
+        result
+    }
 
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]

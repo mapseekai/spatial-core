@@ -120,10 +120,17 @@ impl Overlay {
         self
     }
     /// Execute and close output synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress/cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported input geometry, incompatible layers or field
+    /// selections, cancellation, or a GDAL overlay, output validation or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         // OGR's public C++ layer interface is stable within a GDAL minor release.
         let runtime = gdal::version::version_info("VERSION_NUM")
@@ -210,7 +217,7 @@ impl Overlay {
                 if result.defn().geometry_type() != ty {
                     return Err(Error::unsupported("output driver changed the requested Multi geometry type"));
                 }
-                if execute::field_schema(&result) != expected {
+                if execute::field_schema(&result)? != expected {
                     return Err(Error::unsupported("output driver changed requested field names, types or subtypes"));
                 }
                 let mut options = gdal::cpl::CslStringList::new();
@@ -285,7 +292,7 @@ fn verify_persisted(
     };
     let result = (|| {
         let mut layer = dataset.layer(0).map_err(inspect_error)?;
-        if layer.defn().geometry_type() != geometry || execute::field_schema(&layer) != fields {
+        if layer.defn().geometry_type() != geometry || execute::field_schema(&layer)? != fields {
             return Err(unsupported(
                 "output format did not preserve the overlay schema on disk",
             ));
@@ -380,18 +387,21 @@ fn select_fields(
     selection: Option<&[String]>,
     prefix: &str,
 ) -> Result<Vec<Field>> {
-    let all = layer
-        .defn()
+    let defn = layer.defn();
+    let all = defn
         .fields()
         .enumerate()
-        .map(|(index, f)| Field {
-            name: f.name(),
-            kind: f.field_type(),
-            subtype: execute::field_subtype(layer.defn(), index),
-            width: f.width(),
-            precision: f.precision(),
+        .map(|(index, field)| {
+            let subtype = execute::field_subtype(defn, index)?;
+            Ok(Field {
+                name: field.name(),
+                kind: field.field_type(),
+                subtype,
+                width: field.width(),
+                precision: field.precision(),
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     let names = selection.map_or_else(
         || all.iter().map(|f| f.name.clone()).collect(),
         |v| v.to_vec(),

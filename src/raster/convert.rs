@@ -1,3 +1,8 @@
+//! Low-level raster operations on an existing GDAL dataset.
+//!
+//! Warp and Translate accept native utility arguments and return `anyhow` errors
+//! with native causes. DEM returns GDAL's error type. Prefer [`super::Translate`]
+//! or the other typed builders for a library-owned [`crate::operation::Error`].
 //! Progress callbacks returning false or panicking make the operation fail.
 //! Failed operations close owned datasets but may leave partial output files;
 //! in-place changes are not rolled back. Callers manage these outputs.
@@ -15,8 +20,14 @@ use gdal::Dataset;
 use std::path::Path;
 
 /// Shared GDAL progress payload. Callbacks may execute on native worker threads.
+/// The preferred type path is [`crate::operation::Progress`].
 pub use crate::operation::Progress as GdalOperationProgress;
 
+/// Reproject or combine raster data using native GDAL Warp arguments.
+///
+/// # Errors
+/// Returns errors for invalid arguments or paths, callback cancellation or panic,
+/// and GDAL failures. The returned dataset is owned by the caller.
 pub fn warp_to_path_with_progress<F>(
     source: &Dataset,
     target: &Path,
@@ -31,6 +42,11 @@ where
     Ok(warp_with_progress(source, dest, options, progress)?)
 }
 
+/// Convert a raster with [gdal_translate](https://gdal.org/en/stable/programs/gdal_translate.html) arguments.
+///
+/// # Errors
+/// Returns errors for invalid arguments or paths, callback cancellation or panic,
+/// and GDAL failures. Close the returned dataset before the source if it is a VRT.
 pub fn translate_to_path_with_progress<F>(
     source: &Dataset,
     target: &Path,
@@ -305,6 +321,10 @@ mod tests {
 
 /// Polygonize classified pixels using the validity mask and a cancellable native callback.
 /// Integer GDALPolygonize preserves Int64 category values without float32 rounding.
+///
+/// # Errors
+/// Returns errors for invalid band indices or output paths, callback cancellation or
+/// panic, and GDAL failures while reading, creating or populating the output.
 pub fn polygonize_to_path_with_progress<F>(
     source: &Dataset,
     band_index: usize,
@@ -359,6 +379,10 @@ where
 }
 
 /// Burn one geometry with cancellation during GDAL's raster chunks.
+///
+/// # Errors
+/// Requires a single-band target. Invalid arguments, callback cancellation or
+/// panic, and GDAL failures return errors. The target may already have changed.
 pub fn rasterize_geometry_with_progress<F>(
     target: &mut Dataset,
     geometry: &gdal::vector::Geometry,
@@ -475,6 +499,10 @@ mod analysis_tests {
 
 /// Fill masked pixels of a single-band dataset in place, with native cancellation.
 /// The caller controls validity through the band's mask and preserves original values.
+///
+/// # Errors
+/// Returns errors for invalid interpolation parameters, callback cancellation or
+/// panic, and GDAL failures. The target band may already have changed.
 pub fn fill_nodata_with_progress<F>(
     target: &mut Dataset,
     max_distance: f64,
@@ -520,6 +548,10 @@ where
 
 /// Sieve integer class codes of a single-band dataset in place with its validity mask.
 /// Callers should encode categories into small integer codes before calling GDAL.
+///
+/// # Errors
+/// Returns errors for an invalid threshold, callback cancellation or panic, and
+/// GDAL failures. The target band may already have changed.
 pub fn sieve_with_progress<F>(
     target: &mut Dataset,
     threshold: i32,
@@ -559,6 +591,10 @@ where
 
 /// Generate line contours in a CRS-preserving GeoPackage with a real elevation field.
 /// Input invalid pixels must already be normalized to the band's explicit NoData.
+///
+/// # Errors
+/// Requires a single-band source. Invalid arguments, callback cancellation or
+/// panic, and GDAL failures while creating or populating the output return errors.
 pub fn contour_to_path_with_progress<F>(
     source: &Dataset,
     target: &Path,

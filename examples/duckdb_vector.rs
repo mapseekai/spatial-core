@@ -1,3 +1,5 @@
+//! Run a parameterized vector query and write its results as GeoParquet.
+
 use spatial_core::duckdb::{Control, Reader, Session, SessionConfig, Value, VectorSource};
 
 fn main() -> anyhow::Result<()> {

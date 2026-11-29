@@ -4,16 +4,20 @@ use ::duckdb::arrow::datatypes::{DataType, Field};
 use ::duckdb::params_from_iter;
 
 use super::{
-    Control, Error, Query, Reader, Result, VectorMetadata, VectorSource, identifier, literal,
-    path_text,
+    Control, Error, Query, Reader, Result, VectorMetadata, VectorSource,
     query::{controlled, schema},
     source::geometry_columns,
+    sql::{identifier, literal, path_text},
 };
 
+/// Summary and read-back metadata of a published GeoParquet file.
 #[derive(Debug, Clone)]
 pub struct FileReport {
+    /// Rows written to the exported file.
     pub rows: u64,
+    /// Encoded file size in bytes.
     pub bytes: u64,
+    /// Metadata read back from the file before publication.
     pub metadata: VectorMetadata,
 }
 
@@ -23,6 +27,11 @@ impl Query<'_> {
     /// File-byte limits are checked before publication, not as a disk quota.
     /// The first result geometry is primary. Types are recorded as unknown ([])
     /// and bbox is omitted, avoiding another full scan of the source.
+    ///
+    /// # Errors
+    /// Returns an error for an existing output, incompatible result schema, reached
+    /// budget, cancellation, or an engine or filesystem failure.
+    /// [`Error::PublishedCleanup`] means the destination exists despite the error.
     pub fn write_geoparquet(
         self,
         path: impl AsRef<Path>,
@@ -198,7 +207,7 @@ mod tests {
     use crate::duckdb::{
         Value,
         arrow::array::{Decimal128Array, Int64Array, TimestampNanosecondArray},
-        test_session,
+        session::test_session,
     };
 
     fn export(

@@ -75,10 +75,17 @@ impl Polygonize {
         self
     }
     /// Execute and close the output before returning.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported data or mask types, invalid output options,
+    /// cancellation, or a GDAL processing or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         options::band(self.band)?;
         validate_layer(&self.layer, &self.field, &self.layer_options)?;

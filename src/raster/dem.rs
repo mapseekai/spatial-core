@@ -156,10 +156,17 @@ impl Dem {
         self
     }
     /// Execute and check explicit output closure.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for invalid mode-specific options, a missing color table when required,
+    /// cancellation, or a GDAL read, processing or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         options::band(self.band)?;
         if (self.mode == DemMode::ColorRelief) != self.colors.is_some() {

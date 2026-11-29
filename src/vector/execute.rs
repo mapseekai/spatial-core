@@ -6,6 +6,7 @@ use crate::{
         algorithm::{Algorithm, Argument},
         diagnostics::Diagnostics,
         execution::{close, supported_version},
+        ffi::{checked_gdal_call, last_null_pointer_err},
         output,
         progress::ProgressCallbackState,
         query,
@@ -75,30 +76,41 @@ impl Output {
 pub(super) fn field_subtype(
     defn: &gdal::vector::Defn,
     index: usize,
-) -> gdal_sys::OGRFieldSubType::Type {
-    // SAFETY: callers only pass indices from this live definition's field iterator.
-    unsafe {
-        gdal_sys::OGR_Fld_GetSubType(gdal_sys::OGR_FD_GetFieldDefn(defn.c_defn(), index as i32))
-    }
+) -> Result<gdal_sys::OGRFieldSubType::Type> {
+    let index = i32::try_from(index).map_err(|error| {
+        Error::new(
+            ErrorKind::InvalidArgument,
+            Stage::Inspect,
+            "attribute field index exceeds GDAL's range",
+        )
+        .with_source(error)
+    })?;
+    let subtype = checked_gdal_call(|| {
+        // SAFETY: the field handle is borrowed from the live definition and checked for NULL.
+        unsafe {
+            let field = gdal_sys::OGR_FD_GetFieldDefn(defn.c_defn(), index);
+            (!field.is_null()).then(|| gdal_sys::OGR_Fld_GetSubType(field))
+        }
+    })
+    .map_err(query::inspect_error)?;
+    subtype.ok_or_else(|| query::inspect_error(last_null_pointer_err("OGR_FD_GetFieldDefn")))
 }
 
 pub(super) fn field_schema(
     layer: &impl gdal::vector::LayerAccess,
-) -> Vec<(
-    String,
-    gdal_sys::OGRFieldType::Type,
-    gdal_sys::OGRFieldSubType::Type,
-)> {
-    layer
-        .defn()
-        .fields()
+) -> Result<
+    Vec<(
+        String,
+        gdal_sys::OGRFieldType::Type,
+        gdal_sys::OGRFieldSubType::Type,
+    )>,
+> {
+    let defn = layer.defn();
+    defn.fields()
         .enumerate()
         .map(|(index, field)| {
-            (
-                field.name(),
-                field.field_type(),
-                field_subtype(layer.defn(), index),
-            )
+            let subtype = field_subtype(defn, index)?;
+            Ok((field.name(), field.field_type(), subtype))
         })
         .collect()
 }
@@ -243,5 +255,30 @@ pub(super) fn geometry<'a>(
         None
     } else {
         feature.geometry()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gdal::vector::LayerAccess;
+
+    #[test]
+    fn invalid_attribute_indices_are_distinct_from_a_field_with_no_subtype() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fields.gpkg");
+        super::super::analysis_test_support::polygons(&path, &[])?;
+        let dataset = Dataset::open(&path)?;
+        let layer = dataset.layer(0)?;
+        let defn = layer.defn();
+        assert_eq!(field_subtype(defn, 0)?, gdal_sys::OGRFieldSubType::OFSTNone);
+        assert_eq!(field_subtype(defn, 1).unwrap_err().stage(), Stage::Inspect);
+        if let Ok(wrapped_index) = usize::try_from(1_u64 << 32) {
+            assert_eq!(
+                field_subtype(defn, wrapped_index).unwrap_err().stage(),
+                Stage::Inspect
+            );
+        }
+        Ok(())
     }
 }

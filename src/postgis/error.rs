@@ -2,6 +2,9 @@ use super::WriteStage;
 use crate::control::{ErrorCategory, SpatialError};
 
 /// A failure of input validation, reading, writing, or transaction completion.
+///
+/// Use [`Self::primary`] to inspect the operation failure when cleanup also
+/// failed. A [`Self::CommitOutcomeUnknown`] requires reconciliation before retry.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PostGisError {
@@ -28,7 +31,7 @@ pub enum PostGisError {
     Database {
         /// Operation stage.
         stage: WriteStage,
-        /// Original database error.
+        /// Original database error. Its `code()` provides SQLSTATE when the server supplied it.
         #[source]
         source: tokio_postgres::Error,
     },

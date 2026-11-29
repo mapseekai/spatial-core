@@ -41,10 +41,17 @@ impl SimplifyCoverage {
     coverage::settings_methods!();
     coverage::output_methods!();
     /// Process synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Process with borrowed progress/cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for a missing or invalid tolerance, unsupported input or native
+    /// versions, exceeded limits, cancellation, or processing or output failures.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         let tolerance = self.tolerance.ok_or_else(|| {
             Error::invalid("coverage simplification requires an explicit tolerance")

@@ -3,7 +3,7 @@ use crate::postgis::{
     ColumnName, PostGisClient, Result, TableName, WriteControl, WriteLimits, WriteMode,
     options::TargetOptions, transaction,
 };
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 /// Resampling applied only when raster reprojection is requested.
 #[derive(Debug, Clone, Copy, Default)]
@@ -121,6 +121,14 @@ pub struct PostGisRasterWriter<'a> {
     db: &'a PostGisClient,
     table: TableName,
     options: RasterWriteOptions,
+}
+
+impl fmt::Debug for PostGisRasterWriter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostGisRasterWriter")
+            .field("mode", &self.options.target.mode)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> PostGisRasterWriter<'a> {

@@ -5,35 +5,49 @@ use std::{fmt, io};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// The source, destination or operation options failed validation.
     #[error("invalid DuckDB input: {0}")]
     InvalidInput(&'static str),
+    /// The data or requested operation falls outside the supported contract.
     #[error("unsupported DuckDB data: {0}")]
     Unsupported(&'static str),
+    /// The engine failed during the given stage. Native diagnostics have restricted access.
     #[error("DuckDB {stage} failed")]
     Engine {
+        /// The operation step that reported the native failure.
         stage: &'static str,
         /// Intentionally redacted from Display and Debug.
         diagnostic: Diagnostic,
     },
+    /// The operation observed a cooperative cancellation request.
     #[error("DuckDB operation cancelled")]
     Cancelled,
+    /// The result exceeded a configured resource limit.
     #[error("DuckDB output exceeds {0}")]
     LimitExceeded(&'static str),
+    /// The Arrow batch consumer returned an error.
     #[error("DuckDB batch consumer failed")]
     Consumer(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A filesystem operation failed.
     #[error("DuckDB filesystem operation failed: {0}")]
     Io(#[from] io::Error),
+    /// The destination was published, but deleting temporary files failed.
     #[error("DuckDB output was published, but temporary-file cleanup failed: {0}")]
     PublishedCleanup(io::Error),
+    /// Output cleanup failed after an operation error.
     #[error("DuckDB temporary output cleanup failed: {cleanup}")]
     Cleanup {
         /// The operation error, if cleanup followed a failed operation.
         primary: Box<Error>,
+        /// The error from removing the temporary output.
         cleanup: io::Error,
     },
+    /// Source registration failed and rollback could not be confirmed.
     #[error("DuckDB source registration rollback failed; session state is unconfirmed")]
     Rollback {
+        /// The original registration error.
         primary: Box<Error>,
+        /// The error reported by the rollback attempt.
         rollback: Box<Error>,
     },
 }
@@ -101,6 +115,7 @@ impl SpatialError for Error {
     }
 }
 
+/// Result returned by the optional DuckDB backend.
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[cfg(test)]

@@ -80,10 +80,17 @@ impl BuildVrt {
         self
     }
     /// Execute and close the VRT before closing its inputs.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for invalid source or band options, incompatible datasets,
+    /// cancellation, or a GDAL VRT creation or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         self.resampling.validate_translate()?;
         let mut args = vec!["-strict".into()];

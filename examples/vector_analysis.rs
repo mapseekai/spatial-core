@@ -1,3 +1,5 @@
+//! Inspect vectors and run geometry and coverage analysis.
+
 use gdal::vector::{
     Feature, FieldDefn, Geometry, LayerAccess, LayerOptions, OGRFieldType, OGRwkbGeometryType,
 };

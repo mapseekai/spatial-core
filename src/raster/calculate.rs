@@ -88,10 +88,17 @@ impl Calculate {
     }
     options::common!();
     /// Run synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Run with borrowed cancellation/progress.
+    ///
+    /// # Errors
+    /// Returns an error for invalid expressions or band selections, incompatible source
+    /// grids or masks, an unavailable expression engine, cancellation, or a GDAL failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         let mut names = HashSet::new();
         for name in &self.names {

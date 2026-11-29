@@ -31,7 +31,7 @@
 | `src/gdal_ext/destination.rs` | 现有 raster/vector 句柄交接辅助 | 复核所有权；不直接作为新公共输出类型 |
 | `src/gdal_ext/ffi.rs` | CPL 错误、路径到 C 字符串等辅助 | 复用可用部分，修正路径的有损字符串转换 |
 
-内部迁移还必须覆盖 `src/postgis/test_support.rs`、`src/postgis/vector/source.rs` 中调用矢量转换生成 fixture 的测试，以及 raster 的 translate、warp、DEM 回调和 `examples/raster_convert.rs`。公共导出、README、测试说明、第三方归属说明也在交付范围内。
+内部迁移还必须覆盖 `src/postgis/mod.rs` 的测试辅助模块和 `src/postgis/vector/source.rs` 中通过矢量转换生成 fixture 的测试，以及 raster 的 translate、warp、DEM 回调和 `examples/raster_convert.rs`。公共导出、README、测试说明、第三方归属说明也在交付范围内。
 
 PostGIS writer 的事务、类型映射和报告语义继续独立。格式转换成功不等于 PostGIS 导入事务成功。相邻仓库的消费者不在本次修改范围内，破坏性 API 迁移需要单独通知和适配。
 

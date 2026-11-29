@@ -140,10 +140,17 @@ impl CheckGeometry {
         self
     }
     /// Scan synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Outcome<GeometryCheck>> {
         self.run_with(&mut Control::default())
     }
     /// Scan with borrowed progress/cancellation; interruption is an error.
+    ///
+    /// # Errors
+    /// Returns an error for invalid sample limits, unsupported native geometry checks,
+    /// cancellation, or a failure reading or writing the requested data.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Outcome<GeometryCheck>> {
         if self.limit > 1_000_000 {
             return Err(Error::invalid("sample limit exceeds 1000000"));

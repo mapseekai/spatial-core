@@ -308,19 +308,18 @@ src/
     calculate.rs                # 具名输入、方言、网格预检、临时 VRT 与物化
     reclassify.rs               # RangeBounds、NoData 编译、目标类型检查
     execute.rs                  # 复用 Job，增加私有 scratch/materialize 适配
-    mod.rs                      # 显式导出
+    mod.rs                      # 显式导出与共用的私有测试辅助函数
   vector/
     info.rs / source.rs         # schema/计数/范围、LayerSource
     overlay.rs                  # 七种 OGR 叠加、字段投影与落盘校验
-    overlay_sink.cpp            # 按要素归一化后写入真实驱动；C ABI
+    native/overlay_sink.cpp     # 通过 C ABI 按要素归一化后写入真实驱动
     check_geometry.rs           # 几何有效性、简单性、问题输出
     check_coverage.rs           # 覆盖检查 Builder
     clean_coverage.rs           # 覆盖清理 Builder
     simplify_coverage.rs        # 共享边界简化 Builder
     coverage.rs                # 三个覆盖操作共用的快照、预算、原生执行与报告
     execute.rs                 # 多输入/新输出执行、GEOS 与 schema 检查
-    analysis_test_support.rs    # 私有测试 fixture
-    mod.rs                      # 显式导出
+    mod.rs                      # 显式导出与共用的私有测试辅助函数
 build.rs                        # gdal_3_12 cfg / check-cfg
 examples/
   inspect.rs                    # 可单独查询真实 raster/vector

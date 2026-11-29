@@ -14,11 +14,19 @@ use gdal::{
 #[derive(Debug, Clone)]
 pub enum SampleLocation {
     /// Zero-based base-resolution pixel indices.
-    Pixel { column: usize, row: usize },
+    Pixel {
+        /// Horizontal pixel index, starting at the left edge.
+        column: usize,
+        /// Vertical pixel index, starting at the top edge.
+        row: usize,
+    },
     /// Coordinates in the specified CRS, or the raster CRS when None.
     Coordinate {
+        /// X coordinate in the specified spatial reference.
         x: f64,
+        /// Y coordinate in the specified spatial reference.
         y: f64,
+        /// Spatial reference definition. `None` uses the raster's reference.
         spatial_ref: Option<String>,
     },
 }
@@ -78,10 +86,17 @@ impl PixelInfo {
         self
     }
     /// Execute and return an owned sample.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Outcome<PixelSample>> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed control.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid pixel or map coordinate, missing affine
+    /// georeferencing for a map coordinate, cancellation, or a GDAL read or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Outcome<PixelSample>> {
         if let Some(bands) = &self.bands {
             for &band in bands {

@@ -45,10 +45,17 @@ impl CheckCoverage {
     }
     coverage::settings_methods!();
     /// Check synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Outcome<CoverageCheck>> {
         self.run_with(&mut Control::default())
     }
     /// Check with borrowed progress/cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported polygon or CRS input, exceeded coverage limits,
+    /// missing native support, cancellation, or processing or output failures.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Outcome<CoverageCheck>> {
         coverage::run(
             self.settings,

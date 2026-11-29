@@ -1,4 +1,8 @@
 //! Control, diagnostics and completion contracts for synchronous GDAL operations.
+//!
+//! Use [`Error::output_state`] to determine whether a failed operation may
+//! have changed its destination, and [`Error::cleanup_errors`] to inspect
+//! secondary close failures. Inspect the error before retrying an update.
 
 use crate::control::{Cancellation, ErrorCategory, SpatialError};
 use std::{fmt, ops::ControlFlow};

@@ -51,15 +51,38 @@ impl std::fmt::Debug for GdalOptions {
 }
 
 impl GdalOptions {
-    /// Add an option for the input worker's lifetime.
+    /// Add an option for the input worker's lifetime and return the updated options.
+    ///
+    /// Use [`Self::try_set`] to keep the options available after a validation error.
+    ///
     /// # Errors
     /// Rejects empty keys and NUL bytes in keys or values.
     pub fn set(mut self, key: &str, value: &str) -> Result<Self> {
+        self.try_set(key, value)?;
+        Ok(self)
+    }
+
+    /// Add a validated option in place. A later setting of the same key takes precedence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spatial_core::config::gdal::GdalOptions;
+    /// # fn main() -> spatial_core::config::gdal::Result<()> {
+    /// let mut options = GdalOptions::default();
+    /// options.try_set("GDAL_HTTP_TIMEOUT", "15")?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// An empty key or a NUL byte in either string leaves the existing options intact.
+    pub fn try_set(&mut self, key: &str, value: &str) -> Result<()> {
         if key.is_empty() {
             return Err(ConfigError::InvalidOption("GDAL option key is empty"));
         }
         self.0.push((CString::new(key)?, CString::new(value)?));
-        Ok(self)
+        Ok(())
     }
 
     pub(crate) fn enter(&self) -> ThreadOptions {
@@ -137,6 +160,9 @@ pub fn apply_gdal_options(options: &[(&str, &str)]) -> Result<()> {
 ///
 /// `override_env` controls whether file-based values override environment
 /// variables (`true`) or not (`false`).
+///
+/// # Errors
+/// If the file exists, its path must be valid UTF-8 and contain no NUL bytes.
 pub fn load_config_file(path: &Path, override_env: bool) -> Result<()> {
     if !path.exists() {
         tracing::warn!(
@@ -166,6 +192,33 @@ pub fn load_config_file(path: &Path, override_env: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_options_can_be_retried_after_validation_fails() -> Result<()> {
+        let key = "SPATIAL_CORE_TEST_OPTION_RETRY";
+        let mut options = GdalOptions::default().set(key, "initial")?;
+        for (key, value) in [("", "x"), ("a\0b", "x"), (key, "x\0y")] {
+            assert_eq!(
+                options.try_set(key, value).unwrap_err().category(),
+                ErrorCategory::InvalidInput
+            );
+        }
+        {
+            let _scope = options.enter();
+            assert_eq!(
+                gdal::config::get_thread_local_config_option(key, "")?,
+                "initial"
+            );
+        }
+        options.try_set(key, "updated")?;
+        let _scope = options.enter();
+        assert_eq!(
+            gdal::config::get_thread_local_config_option(key, "")?,
+            "updated"
+        );
+        Ok(())
+    }
+
     #[test]
     fn worker_options_restore_after_unwind_and_do_not_expose_values() -> Result<()> {
         let key = "SPATIAL_CORE_TEST_PRIVATE";

@@ -19,17 +19,11 @@ impl TryFrom<Vec<&str>> for TranslateOptions {
     }
 }
 
-/// Converts simple features data between file formats.
+/// Convert a raster using [GDALTranslate] and the [gdal_translate options].
 ///
-/// Wraps [GDALTranslate].
-/// See the [program docs] for more details.
-///
-/// [GDALTranslate]: https://gdal.org/api/gdal_utils.html#_CPPv419GDALTranslatePKc12GDALDatasetHiP12GDALDatasetHPK26GDALTranslateOptionsPi
-/// [program docs]: https://gdal.org/programs/ogr2ogr.html
-///
-///
-#[allow(dead_code)]
-pub fn translate(
+/// [GDALTranslate]: https://gdal.org/en/stable/api/gdal_utils.html#_CPPv413GDALTranslatePKc12GDALDatasetHPK20GDALTranslateOptionsPi
+/// [gdal_translate options]: https://gdal.org/en/stable/programs/gdal_translate.html
+pub(crate) fn translate(
     src: &Dataset,
     dest: DatasetDestination,
     options: Option<TranslateOptions>,
@@ -37,7 +31,6 @@ pub fn translate(
     _translate(src, dest, options.as_ref())
 }
 
-#[allow(dead_code)]
 pub(crate) fn translate_with_progress<F>(
     src: &Dataset,
     dest: DatasetDestination,
