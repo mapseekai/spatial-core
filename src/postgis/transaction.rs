@@ -795,7 +795,12 @@ mod tests {
             observer.query_one("SELECT pg_terminate_backend($1)", &[&pid]).await?;
             let error = result??.unwrap_err();
             assert!(matches!(error.primary(), PostGisError::Cancelled));
-            assert!(matches!(&error, PostGisError::Cleanup { .. }), "{error:?}");
+            let PostGisError::Cleanup { cleanup, .. } = &error else {
+                panic!("expected cancellation cleanup failure, got {error:?}");
+            };
+            assert!(matches!(cleanup.as_ref(), PostGisError::CancelDelivery(_)), "{cleanup:?}");
+            assert!(std::error::Error::source(cleanup.as_ref())
+                .is_some_and(|source| source.is::<tokio_postgres::Error>()));
             assert_eq!(proxy.pool.status().size, 0);
             assert_eq!(observer.query_one(&format!("SELECT count(*) FROM {sql}"), &[]).await?.get::<_, i64>(0), 3);
             observer.batch_execute(&format!("DROP TRIGGER slow_copy ON {sql}")).await?;

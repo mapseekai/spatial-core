@@ -151,8 +151,24 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
                 return Err(input("field rename refers to an absent source field"));
             }
         }
-        let mut schema = if let Some(schema) = &options.schema {
-            schema.clone()
+        let (schema, mapping) = if let Some(mut schema) = options.schema {
+            if options.target_srid.is_some() {
+                schema.geometry.srid = srid;
+            }
+            schema.validate()?;
+            let mut mapping = vec![None; schema.columns.len()];
+            for (index, (name, _)) in fields.iter().enumerate() {
+                let target = options.renames.get(name).unwrap_or(name);
+                let position = schema
+                    .columns
+                    .iter()
+                    .position(|c| c.name.as_str() == target)
+                    .ok_or_else(|| input("source attribute is absent from the output schema"))?;
+                if mapping[position].replace(index).is_some() {
+                    return Err(input("source field names collide after mapping"));
+                }
+            }
+            (schema, mapping)
         } else {
             let (kind, dimension) = geometry_schema(normalized)?;
             let columns = fields
@@ -164,24 +180,10 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
-            VectorSchema::new(columns, GeometryColumn::new("geom", kind, dimension, srid)?)?
+            let schema =
+                VectorSchema::new(columns, GeometryColumn::new("geom", kind, dimension, srid)?)?;
+            (schema, (0..fields.len()).map(Some).collect())
         };
-        if options.target_srid.is_some() {
-            schema.geometry.srid = srid;
-        }
-        schema.validate()?;
-        let mut mapping = vec![None; schema.columns.len()];
-        for (index, (name, _)) in fields.iter().enumerate() {
-            let target = options.renames.get(name).unwrap_or(name);
-            let position = schema
-                .columns
-                .iter()
-                .position(|c| c.name.as_str() == target)
-                .ok_or_else(|| input("source attribute is absent from the output schema"))?;
-            if mapping[position].replace(index).is_some() {
-                return Err(input("source field names collide after mapping"));
-            }
-        }
         let field_count = i16::try_from(schema.columns.len() + 1)
             .map_err(|_| input("too many columns for PostgreSQL binary COPY"))?;
         let total = checked_gdal_call(|| layer.try_feature_count())

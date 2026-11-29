@@ -8,7 +8,7 @@
 
 源码核对日期为 2026-11-12。本地基线为 `dab0024d712453dd02fb1aebac80ac765aaa72ab`；参考实现固定到 [OxiGeo 提交 9e73da7](https://github.com/cool-japan/oxigeo/tree/9e73da7a5ae6b2954adf3a6a2824349f8b0d1e79/crates/oxigeo-postgis)。当前 checkout 没有 CodeGraph 或 GitNexus 索引，本方案依据实际源码、仓库内调用点和测试定义。Context7 文档检索包含历史 TODO 与示意接口，对实现状态以固定提交的源码为准。
 
-本次重构覆盖 PostGIS 导入、数据库元数据、GDAL 输入配置及其公开导出。相关格式转换 helper 同步归位，既有 GIS 算法无需为模块整齐而重写。保持单一独立 crate，继续使用已有 `tokio-postgres`、`deadpool-postgres`、`gdal`、`wkb-raster`、`thiserror` 等依赖。
+本次重构覆盖 PostGIS 导入、数据库元数据、GDAL 输入配置及其公开导出。相关格式转换 helper 同步归位，既有 GIS 算法无需为模块整齐而重写。保持单一独立 crate，继续使用已有 `tokio-postgres`、`deadpool-postgres`、`gdal`、`thiserror` 等依赖。
 
 库的边界仍由 [提取与接入说明](EXTRACTION.md) 定义：调用者负责业务身份、资源登记、任务状态、Temporal 和 DAG。允许完整重构不包含许可变更、重新发布或迁移相邻 MapSeek checkout。
 

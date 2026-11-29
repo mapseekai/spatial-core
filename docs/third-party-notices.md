@@ -11,7 +11,7 @@
 - rust-postgres：<https://github.com/sfackler/rust-postgres>
 - deadpool：<https://github.com/deadpool-rs/deadpool>
 - Tokio：<https://github.com/tokio-rs/tokio>
-- wkb-raster：<https://crates.io/crates/wkb-raster>
+- wkb-raster（早期栅格实现的依赖）：<https://crates.io/crates/wkb-raster>
 - 可选 DuckDB core / duckdb-rs（MIT）：<https://github.com/duckdb/duckdb>、<https://github.com/duckdb/duckdb-rs>
 - 可选 Arrow Rust（Apache-2.0）：<https://github.com/apache/arrow-rs>
 - 可选 Spatial / httpfs 扩展及其 native 依赖：<https://github.com/duckdb/duckdb-spatial>、<https://github.com/duckdb/duckdb-httpfs>
@@ -28,7 +28,7 @@ MapSeek 原仓库的 MapLibre Native 声明属于其渲染服务；本次提取�
 
 本次可核对的范围：
 
-- `src/gdal_ext/destination.rs` 的路径枚举、转换与构造片段，对应上游 [`src/programs/raster/mdimtranslate.rs`](https://github.com/georust/gdal/blob/v0.19.0/src/programs/raster/mdimtranslate.rs) 的 `MultiDimTranslateDestination`；本地改名并增加安全说明，现已删除无调用者的 Dataset 所有权/drop 标志分支；剩余改编片段继续保留归属。
+- 早期 `src/gdal_ext/destination.rs` 的路径枚举、转换与构造片段改编自上游 [`src/programs/raster/mdimtranslate.rs`](https://github.com/georust/gdal/blob/v0.19.0/src/programs/raster/mdimtranslate.rs) 的 `MultiDimTranslateDestination`。旧包装已移除，此处保留其历史归属。
 - `src/gdal_ext/vector/translate.rs` 的 options 包装、argv 转换及目标/句柄转换结构，与该上游文件的 options 和 translate 包装有改编重叠；本地用于不同 GDAL API，且增加了边界检查和回归，不是整个上游文件的原样副本。
 - `src/gdal_ext/raster/utility.rs` 归并了既有 raster translate/warp/DEM 的 options 与 argv 生命周期包装，并用于新增 utility；归并不移除适用的上游声明。
 - `src/gdal_ext/ffi.rs` 的既有路径/空指针错误辅助函数，对应上游 [`src/utils.rs`](https://github.com/georust/gdal/blob/v0.19.0/src/utils.rs) 的同类帮助函数；本地错误消息复制与重置顺序已修正。

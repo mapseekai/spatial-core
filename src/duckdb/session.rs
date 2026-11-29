@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{fmt, path::PathBuf};
 
 use ::duckdb::{Config, Connection};
 
@@ -46,6 +46,7 @@ impl SessionConfig {
 
 /// Explicit S3 credentials. No environment or user credential chain is consulted.
 /// Scopes select credentials; they do not restrict which resources SQL can read.
+/// Debug reports only the URL-style and TLS flags.
 pub struct S3Secret {
     pub scope: String,
     pub key_id: String,
@@ -60,11 +61,27 @@ pub struct S3Secret {
     pub use_ssl: bool,
 }
 
+impl fmt::Debug for S3Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3Secret")
+            .field("path_style", &self.path_style)
+            .field("use_ssl", &self.use_ssl)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One Authorization header for an HTTP(S) URL prefix. Custom headers are rejected
 /// because the pinned httpfs forwards them on cross-origin redirects.
+/// Debug omits the scope and header.
 pub struct HttpSecret {
     pub scope: String,
     pub headers: Vec<(String, String)>,
+}
+
+impl fmt::Debug for HttpSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpSecret").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]

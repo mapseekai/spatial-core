@@ -2,23 +2,29 @@ use spatial_core::{
     raster::{self, HistogramOptions, SampleLocation, StatisticsMode},
     vector,
 };
+use std::path::Path;
+
 fn main() -> anyhow::Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if args.len() == 2 {
-        match args[0].as_str() {
+        let kind = args[0]
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("dataset kind must be UTF-8"))?;
+        let input = Path::new(&args[1]);
+        match kind {
             "raster" => {
-                let result = raster::Info::new(&args[1])
+                let result = raster::Info::new(input)
                     .statistics(StatisticsMode::Approximate)
                     .run()?;
                 println!("{:#?}", result.value());
                 let result =
-                    raster::PixelInfo::new(&args[1], SampleLocation::Pixel { column: 0, row: 0 })
+                    raster::PixelInfo::new(input, SampleLocation::Pixel { column: 0, row: 0 })
                         .run()?;
                 println!("{:#?}", result.value());
             }
             "vector" => println!(
                 "{:#?}",
-                vector::Info::new(&args[1])
+                vector::Info::new(input)
                     .feature_count(vector::ScanMode::Exact)
                     .extent(vector::ScanMode::Exact)
                     .run()?

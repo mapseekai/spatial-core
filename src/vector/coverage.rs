@@ -145,7 +145,7 @@ pub(super) fn run(
         destination,
         control,
         |inputs, destination, progress| {
-            let mut algorithm = Algorithm::new(&[
+            let algorithm = Algorithm::new(&[
                 "vector",
                 match action {
                     Action::Clean { .. } => "clean-coverage",
@@ -381,18 +381,19 @@ pub(super) fn run(
                         "coverage processing requires valid nonempty input geometries; inspect CheckGeometry first",
                     ));
                 }
-                if matches!(action, Action::Check { .. } | Action::Simplify { .. }) {
-                    let mut check = Algorithm::new(&["vector", "check-coverage"])?;
+                let (check, processing) = match action {
+                    Action::Check { gap, .. } => (Some((algorithm, gap)), None),
+                    Action::Simplify { .. } => {
+                        let check = Algorithm::new(&["vector", "check-coverage"])?;
+                        (Some((check, 0.)), Some(algorithm))
+                    }
+                    Action::Clean { .. } => (None, Some(algorithm)),
+                };
+                if let Some((mut check, gap)) = check {
                     check.bind("input", selected_ds)?;
                     check.set("output", Argument::String("stream"))?;
                     check.set("output-format", Argument::String("stream"))?;
-                    check.set(
-                        "maximum-gap-width",
-                        Argument::Double(match action {
-                            Action::Check { gap, .. } => gap,
-                            _ => 0.,
-                        }),
-                    )?;
+                    check.set("maximum-gap-width", Argument::Double(gap))?;
                     invalid_edges = Some(check.execute_dataset(progress)?);
                     let mut edges = invalid_edges
                         .as_ref()
@@ -461,7 +462,7 @@ pub(super) fn run(
                         ));
                     }
                 }
-                if !matches!(action, Action::Check { .. }) {
+                if let Some(mut algorithm) = processing {
                     // Remove temporary source-identity fields before exposing a transformed dataset.
                     if identity {
                         let layer = selected_ds.layer(0).map_err(inspect_error)?;
