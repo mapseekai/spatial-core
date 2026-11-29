@@ -132,7 +132,7 @@ session.add_http_secret(HttpSecret {
 
 原生 GeoParquet reader 当前接收 1.x WKB；拒绝未验收的 native encoding、原生 Parquet GEOMETRY/GEOGRAPHY 逻辑注解、spherical edges、坐标 epoch 和 M 类型声明。原生注解可能与 `geo` metadata 提供不同 CRS，当前不选择其中一个隐式解释。普通 Parquet 缺少 `geo` metadata 不会被当成 GeoParquet。高级 SQL 的直接 reader 调用由调用方承担同等校验。
 
-GeoParquet 输出只接受根级几何列；递归拒绝 List/Struct/Map 等嵌套字段中的几何。普通嵌套属性仍可保留。`TIMETZ` 因 Arrow 会丢弃偏移，在 schema/批次/文件输出前按原生 logical type 递归拒绝；普通 `TIME` 与 `TIMESTAMPTZ` 不受此限制。`INTERVAL` 在 Arrow 中可保留微秒，但 Parquet 编码会截断到毫秒，因此仅文件输出递归拒绝。需要这些列时，由调用方显式转换成可接受的表示。
+GeoParquet 输出只接受根级几何列；递归拒绝 List/Struct/Map 等嵌套字段中的几何。普通嵌套属性仍可保留。`TIMETZ` 因 Arrow 会丢弃偏移，在 schema/批次/文件输出前按原生 logical type 递归拒绝；普通 `TIME` 与 `TIMESTAMPTZ` 不受此限制。原生 `HUGEINT` 和 `UHUGEINT` 在这三个入口同样递归拒绝。DuckDB 导出的 `Decimal128(38,0)` 无法表示它们的完整取值范围。可在 SQL 中显式转为 `VARCHAR` 保留全部数字，已知不超过 38 位的整数也可转为 `DECIMAL(38,0)`。`INTERVAL` 在 Arrow 中可保留微秒，但 Parquet 编码会截断到毫秒，因此仅文件输出递归拒绝。需要这些列时，由调用方显式转换成可接受的表示。
 
 本地输出是 **GeoParquet 1.1 WKB**。2.0 原生 V1 自动元数据在实测中会遗漏未知 CRS/全 NULL 几何列，因此输出使用原生 Parquet COPY、`ST_AsWKB` 和显式 `KV_METADATA.geo`，将未知 CRS 写成 JSON null，保留所有顶层几何列。第一几何列为 primary；`geometry_types: []` 表示未知，省略 bbox，不额外扫描来源统计类型/范围。该表示符合 [GeoParquet 1.1](https://geoparquet.org/releases/v1.1.0/)；后续可按实测增加统计量。M 坐标在写入时明确拒绝。
 
