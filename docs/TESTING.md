@@ -68,7 +68,7 @@ cargo test --locked --lib vector::translate::tests::optional_geoparquet_roundtri
 
 `test-postgis.sh` 只选择 `postgis::` 下的 ignored 数据库测试，不会误运行可选 Parquet 项。PGDUMP 默认回归仅检查生成 SQL，不执行 SQL。
 
-桌面或其他真实数据可用 `cargo run --locked --example vector_convert -- INPUT NEW_OUTPUT DRIVER [LAYER]` 转换并重新打开核对要素数。输出须使用新临时目录；大文件耗时、内存观察、字段/CRS 抽检另记，不把要素数相同等同于无损。GDAL 3.12.2 实测 FlatGeobuf 字符串 NULL 在读回时可能为空串，Shapefile 的字段名/类型也存在格式限制；这些限制由回归明确区分。
+桌面或其他真实数据可用 `cargo run --locked --example vector_convert -- INPUT NEW_OUTPUT DRIVER [LAYER]` 转换。示例重新打开可读回的输出并核对要素数。`PGDUMP` 仅检查生成的 SQL 文件非空。输出须使用新临时目录；大文件耗时、内存观察、字段/CRS 抽检另记，不把要素数相同等同于无损。GDAL 3.12.2 实测 FlatGeobuf 字符串 NULL 在读回时可能为空串，Shapefile 的字段名/类型也存在格式限制；这些限制由回归明确区分。
 
 关闭错误组合通过最小私有 `record_close` 故障接缝验证，不模拟整个 GDAL。它证明主错误及两个关闭错误不会互相覆盖；另用真实 NativeBuildVrt 向目录路径写入，覆盖延迟写入时 GDALClose 返回成功但 CPL 报失败的路径，核对 `Close / CloseOutput`、诊断与清理错误。该回归分别使用空 Control 和仅取消 token；不等于对所有驱动或真实磁盘耗尽做了故障注入。
 

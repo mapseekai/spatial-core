@@ -1,4 +1,3 @@
-use super::super::destination::DatasetDestination;
 use super::super::ffi::last_null_pointer_err;
 use crate::gdal_ext::progress::{GDAL_PROGRESS_TRAMPOLINE, ProgressCallbackState};
 use crate::raster::convert::GdalOperationProgress;
@@ -6,8 +5,8 @@ use gdal::{
     Dataset,
     errors::{GdalError, Result},
 };
-use gdal_sys::{GDALWarp, GDALWarpAppOptions};
-use std::ptr::{null, null_mut};
+use gdal_sys::GDALWarp;
+use std::{ffi::CStr, ptr::null_mut};
 
 pub(crate) use super::utility::WarpOptions;
 
@@ -21,7 +20,7 @@ impl TryFrom<Vec<&str>> for WarpOptions {
 
 pub(crate) fn warp_with_progress<F>(
     src: &Dataset,
-    dest: DatasetDestination,
+    path: &CStr,
     options: Option<WarpOptions>,
     mut progress: F,
 ) -> Result<Dataset>
@@ -39,21 +38,12 @@ where
         options.set_progress(GDAL_PROGRESS_TRAMPOLINE, progress_state.user_data());
     }
 
-    let result = _warp(src, dest, Some(&options));
+    let result = _warp(src, path, &options);
     progress_state.check()?;
     result
 }
 
-fn _warp(
-    src: &Dataset,
-    dest: DatasetDestination,
-    options: Option<&WarpOptions>,
-) -> Result<Dataset> {
-    let DatasetDestination::Path(path) = dest;
-    let c_options = options
-        .map(|x| x.c_options as *const GDALWarpAppOptions)
-        .unwrap_or(null());
-
+fn _warp(src: &Dataset, path: &CStr, options: &WarpOptions) -> Result<Dataset> {
     // SAFETY: the live source array matches its count; destination and options outlive this call.
     let dataset_out = unsafe {
         let mut sources = [src.c_dataset()];
@@ -62,7 +52,7 @@ fn _warp(
             null_mut(),
             sources.len() as i32,
             sources.as_mut_ptr(),
-            c_options,
+            options.c_options,
             null_mut(),
         )
     };

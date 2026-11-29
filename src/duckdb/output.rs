@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{io::ErrorKind, path::Path};
 
 use ::duckdb::arrow::datatypes::{DataType, Field};
 use ::duckdb::params_from_iter;
@@ -30,10 +30,14 @@ impl Query<'_> {
     ) -> Result<FileReport> {
         let path = path.as_ref();
         control.check()?;
-        if path.symlink_metadata().is_ok() {
-            return Err(Error::InvalidInput(
-                "output already exists; overwrites are not supported",
-            ));
+        match path.symlink_metadata() {
+            Ok(_) => {
+                return Err(Error::InvalidInput(
+                    "output already exists; overwrites are not supported",
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         let parent = path
             .parent()
@@ -207,6 +211,22 @@ mod tests {
         control: &Control<'_>,
     ) -> Result<FileReport> {
         session.query("SELECT 9007199254740993::BIGINT AS id, '12345678901234567890.123456789012345678'::DECIMAL(38,18) AS exact, '2026-11-17 01:02:03.123456789'::TIMESTAMP_NS AS time, 'POINT(120 30)'::GEOMETRY('OGC:CRS84') AS geom", []).write_geoparquet(path, control)
+    }
+
+    #[test]
+    #[ignore = "requires version-matched Spatial/httpfs extensions"]
+    fn invalid_destination_metadata_fails_before_query_execution() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = test_session(directory.path());
+        let path = directory.path().join("invalid\0.parquet");
+        let result = session
+            .query("SELECT 1", [])
+            .write_geoparquet(path, &Control::default());
+        assert!(matches!(
+            result,
+            Err(Error::Io(error)) if error.kind() == ErrorKind::InvalidInput
+        ));
+        session.close().unwrap();
     }
 
     #[test]

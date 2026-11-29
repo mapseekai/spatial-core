@@ -1,6 +1,7 @@
 //! Explicit GDAL configuration. Import workers restore thread-local overrides.
 use crate::control::{ErrorCategory, SpatialError};
 use gdal::config::set_config_option;
+use gdal::errors::GdalError;
 use std::{
     ffi::{CStr, CString, NulError},
     marker::PhantomData,
@@ -12,16 +13,19 @@ use std::{
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
-    /// Option key or file path failed validation.
+    /// Option key, value, or file path failed validation.
     #[error("invalid GDAL configuration: {0}")]
     InvalidOption(&'static str),
-    /// Key, value, or path contained an embedded NUL byte.
+    /// Embedded NUL from a C string conversion that retains the input bytes.
     #[error("GDAL configuration string contains NUL: {0}")]
     EmbeddedNul(#[from] NulError),
     /// GDAL rejected the process-wide configuration call.
     #[error("GDAL configuration failed: {0}")]
-    Gdal(#[from] gdal::errors::GdalError),
+    Gdal(#[from] GdalError),
 }
+
+const OPTION_NUL: ConfigError =
+    ConfigError::InvalidOption("GDAL option contains an embedded NUL byte");
 
 impl SpatialError for ConfigError {
     fn category(&self) -> ErrorCategory {
@@ -52,13 +56,16 @@ impl std::fmt::Debug for GdalOptions {
 
 impl GdalOptions {
     /// Add an option for the input worker's lifetime.
+    ///
     /// # Errors
-    /// Rejects empty keys and NUL bytes in keys or values.
+    /// Returns [`ConfigError::InvalidOption`] for an empty key or an embedded NUL
+    /// byte in the key or value. The error omits the key and value.
     pub fn set(mut self, key: &str, value: &str) -> Result<Self> {
         if key.is_empty() {
             return Err(ConfigError::InvalidOption("GDAL option key is empty"));
         }
-        self.0.push((CString::new(key)?, CString::new(value)?));
+        let option = |text: &str| CString::new(text).map_err(|_| OPTION_NUL);
+        self.0.push((option(key)?, option(value)?));
         Ok(self)
     }
 
@@ -113,13 +120,19 @@ impl Drop for ThreadOptions {
     }
 }
 
-/// Apply process-wide GDAL options during application initialization.
+/// Apply the supplied process-wide GDAL options in order during application initialization.
+///
+/// Options applied before an error remain in effect.
 ///
 /// # Errors
-/// Returns an error for embedded NUL bytes. Does not read CWD configuration.
+/// Returns [`ConfigError::InvalidOption`] for an embedded NUL byte in a key or
+/// value. This error omits the key and value.
 pub fn apply_gdal_options(options: &[(&str, &str)]) -> Result<()> {
     for (key, value) in options {
-        set_config_option(key, value)?;
+        set_config_option(key, value).map_err(|error| match error {
+            GdalError::FfiNulError(_) => OPTION_NUL,
+            error => error.into(),
+        })?;
     }
     Ok(())
 }
@@ -166,6 +179,7 @@ pub fn load_config_file(path: &Path, override_env: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn worker_options_restore_after_unwind_and_do_not_expose_values() -> Result<()> {
         let key = "SPATIAL_CORE_TEST_PRIVATE";

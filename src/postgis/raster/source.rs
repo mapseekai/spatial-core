@@ -1,4 +1,4 @@
-use super::{PixelType, RasterBandSchema, RasterSchema, RasterStorage, RasterWriteOptions, wkb};
+use super::{RasterSchema, RasterStorage, RasterWriteOptions, wkb::TileEncoder};
 use crate::{
     config::gdal::GdalOptions,
     postgis::{PostGisError, stream::SourceStream},
@@ -174,61 +174,8 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
                 "raster WKB dimensions exceed u16; select smaller tiles",
             ));
         }
-        let band_count = dataset.raster_count();
-        if band_count == 0
-            || band_count > u16::MAX as usize
-            || (matches!(options.storage, RasterStorage::OutDb { .. }) && band_count > 128)
-        {
-            return Err(invalid("band count exceeds raster WKB limits"));
-        }
-        let mut bands = Vec::with_capacity(band_count);
-        for index in 1..=band_count {
-            let band = dataset
-                .rasterband(index)
-                .map_err(|e| PostGisError::source(0, e))?;
-            let pixel_type = PixelType::from_gdal(band.band_type())?;
-            wkb::validate_band_nodata(band.band_type(), band.no_data_value())
-                .map_err(|e| PostGisError::InvalidInput(e.to_string()))?;
-            bands.push(RasterBandSchema {
-                pixel_type,
-                nodata: band.no_data_value(),
-            });
-        }
-        let bytes_per_pixel = bands.iter().map(|b| b.pixel_type.bytes()).sum::<usize>();
-        let max_band_bytes = bands
-            .iter()
-            .map(|b| b.pixel_type.bytes())
-            .max()
-            .unwrap_or(0);
-        let band_headers = bands
-            .iter()
-            .try_fold(0usize, |acc, b| acc.checked_add(1 + b.pixel_type.bytes()));
-        // Peak bytes for one tile: encoded hex COPY row (2x WKB + newline) + one GDAL read buffer.
-        let estimate = match &options.storage {
-            RasterStorage::InDb => first.width.checked_mul(first.height).and_then(|pixels| {
-                let wkb_pixels = pixels.checked_mul(bytes_per_pixel)?;
-                let gdal_buf = pixels.checked_mul(max_band_bytes)?;
-                wkb_pixels
-                    .checked_add(band_headers?)?
-                    .checked_add(61)?
-                    .checked_mul(2)?
-                    .checked_add(1)?
-                    .checked_add(gdal_buf)
-            }),
-            RasterStorage::OutDb { server_path } => server_path
-                .len()
-                .checked_add(2)
-                .and_then(|n| n.checked_mul(band_count))
-                .and_then(|n| n.checked_add(band_headers?))
-                .and_then(|n| n.checked_add(61))
-                .and_then(|n| n.checked_mul(2))
-                .and_then(|n| n.checked_add(1)),
-        };
-        if estimate.is_none_or(|n| n > options.limits.max_record_bytes) {
-            return Err(PostGisError::ResourceLimit(
-                "raster peak encoding exceeds record budget; select smaller tiles".into(),
-            ));
-        }
+        let encoder = TileEncoder::try_new(&dataset, &options.storage)?;
+        let first_tile_len = encoder.checked_len(first, options.limits.max_record_bytes)?;
         let fixed_tiles = match options.layout {
             super::TileLayout::Whole => true,
             super::TileLayout::Tiled {
@@ -243,7 +190,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
             raster: options.column.clone(),
             srid,
             geo_transform: transform,
-            bands,
+            bands: encoder.band_schema(),
         };
         metadata
             .send(SourceInfo {
@@ -260,11 +207,17 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
             if sender.cancellation().is_cancelled() {
                 return Err(PostGisError::Cancelled);
             }
-            let encoded =
-                wkb::encode_window_copy_row(&dataset, &options.storage, srid, transform, window)
-                    .map_err(|e| PostGisError::source(index as u64 + 1, e))?;
+            let encoded_len = if window.width == first.width && window.height == first.height {
+                first_tile_len
+            } else {
+                encoder.checked_len(window, options.limits.max_record_bytes)?
+            };
+            let encoded = encoder
+                .encode(srid, transform, window, encoded_len)
+                .map_err(|e| PostGisError::source(index as u64 + 1, e))?;
             sender.send(encoded)?;
         }
+        drop(encoder);
         drop(dataset);
         drop(warped);
         Ok(())

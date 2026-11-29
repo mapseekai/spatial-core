@@ -67,7 +67,7 @@ fn convert() -> spatial_core::operation::Result<()> {
 
 `run_with(&mut Control)` 借用 `Cancellation` 和 `FnMut(&Progress) -> ControlFlow<()> + Send`，无需 `'static`。共享回调桥接串行调用闭包并捕获 panic；raster 现有回调也要求 `Send`。输入、输出在调用线程打开和关闭，异步应用自行使用 `spawn_blocking`。成功返回表示关闭已完成；取消/失败可能留下部分输出，不能据此假定回滚或直接重试追加。GDAL 没有回调的路径无法保证中途响应取消。Shapefile 的类型化 `CreateLayer` 要求目录目标；更新图层名限字母数字、`_`、`-`；多几何列追加要求同名同序。
 
-`Report` / `Error` 保留最多 64 条、每条 4 KiB 的原生诊断；错误另含阶段、输出状态和分别保留的关闭错误。驱动可能截短字段名、调整类型或将 NULL 字符串读为空串；成功不等于无损转换。可运行示例支持 `cargo run --example vector_convert -- INPUT OUTPUT DRIVER [LAYER]`，转换后读回核对要素数。
+`Report` / `Error` 保留最多 64 条、每条 4 KiB 的原生诊断；错误另含阶段、输出状态和分别保留的关闭错误。驱动可能截短字段名、调整类型或将 NULL 字符串读为空串；成功不等于无损转换。可运行示例支持 `cargo run --example vector_convert -- INPUT OUTPUT DRIVER [LAYER]`。示例重新打开可读回的输出并核对要素数。`PGDUMP` 仅检查生成的 SQL 文件非空。
 
 源属性存在名为 `fid` 的列时，GPKG 的默认 FID 规则可能把它用作主键或因与内部 FID 不一致而拒绝；可显式 `.layer_option("FID", "row_id")` 保留该普通字段。Shapefile 中文字符串输出应按需要显式 `.layer_option("ENCODING", "UTF-8")`。实测数据与限制见 [GDAL 验证记录](docs/GDAL_VALIDATION.md)。
 
