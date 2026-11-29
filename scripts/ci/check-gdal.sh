@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify the selected macOS GDAL prefix before bindgen and Rust compilation.
+# Verify the selected GDAL prefix before bindgen and Rust compilation.
 set -euo pipefail
 trap 'echo "GDAL prefix/version verification failed at line $LINENO" >&2' ERR
 prefix="$(cd "${1:?expected GDAL prefix}" && pwd -P)"
@@ -25,6 +25,9 @@ pkg-config --cflags --libs gdal
 probe="$(mktemp -d)"
 trap 'rm -rf "$probe"' EXIT
 cat > "$probe/check.c" <<'C'
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <gdal.h>
 #include <gdal_version.h>
 #include <dlfcn.h>

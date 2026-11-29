@@ -60,10 +60,14 @@ DuckDB CI 使用 Cargo 默认 Debug 信息设置，保留原生分配器断言�
 
 默认检查还运行 `vector_convert` 示例及矢量转换回归：GPKG、GeoJSON、FlatGeobuf、Shapefile 的真实写入和读回；四种写入模式；schema/CRS 追加预检；字段引用、SQL、过滤和驱动选项；多文件/路径别名保护；空表、NULL、整数、Z/M/ZM、混合几何、显式修复和跳过失败；取消/panic、诊断隔离、原生工作线程回调以及关闭错误组合。
 
-本 API 要求构建及运行 GDAL >= 3.7；复杂字段引用需 3.9+。可选 GeoParquet 测试单独执行，缺驱动必须失败，不能记为通过：
+本 API 要求构建及运行 GDAL >= 3.7，复杂字段引用需 3.9+。
+
+[GDAL Parquet](../.github/workflows/gdal-parquet.yml) 在 Ubuntu 24.04 和 macOS 15 独立运行 GeoParquet 往返回归。两个作业均从 conda-forge 安装 3.12.2 版的 `libgdal-core` 和 `libgdal-arrow-parquet`，核对实际加载的 GDAL 库，并确认恰好执行一项回归且通过。
+
+本地安装带 Parquet 驱动的 GDAL 后，可单独运行同一个用例。
 
 ```sh
-cargo test --locked --lib vector::translate::tests::optional_geoparquet_roundtrip -- --ignored
+cargo test --locked --lib vector::translate::tests::optional_geoparquet_roundtrip -- --ignored --exact
 ```
 
 `test-postgis.sh` 只选择 `postgis::` 下的 ignored 数据库测试，不会误运行可选 Parquet 项。PGDUMP 默认回归仅检查生成 SQL，不执行 SQL。
