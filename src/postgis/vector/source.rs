@@ -15,20 +15,33 @@ use gdal::{
         geometry_type_has_m, geometry_type_has_z, geometry_type_set_modifier,
     },
 };
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 /// Owned input description; live GDAL handles stay in the blocking reader.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VectorSource {
     path: PathBuf,
     layer: Option<LayerSelector>,
     options: GdalOptions,
     open_options: Vec<String>,
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum LayerSelector {
     Name(String),
     Index(usize),
+}
+
+impl fmt::Debug for VectorSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VectorSource")
+            .field("layer_selected", &self.layer.is_some())
+            .field("options", &self.options)
+            .field("open_option_count", &self.open_options.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl VectorSource {
@@ -391,6 +404,25 @@ fn open_dataset(path: &Path, options: &[String]) -> anyhow::Result<Dataset> {
 mod tests {
     use super::*;
     use crate::{postgis::test_support::points, vector::NativeTranslate};
+
+    #[test]
+    fn vector_source_debug_omits_input_location_and_driver_values() -> anyhow::Result<()> {
+        let source = VectorSource::new("fixture-vector-location")
+            .layer_name("fixture-layer")
+            .open_option("FIXTURE_DRIVER=fixture-driver-value")
+            .gdal_options(GdalOptions::default().set("FIXTURE_OPTION", "fixture-config-value")?);
+        let debug = format!("{source:?} {source:#?}");
+        assert!(debug.contains("VectorSource"));
+        for sensitive in [
+            "fixture-vector-location",
+            "fixture-layer",
+            "fixture-driver-value",
+            "fixture-config-value",
+        ] {
+            assert!(!debug.contains(sensitive));
+        }
+        Ok(())
+    }
 
     #[test]
     fn zip_files_and_archive_roots_open_without_treating_members_as_directories()

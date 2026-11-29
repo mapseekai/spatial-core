@@ -22,14 +22,16 @@ impl TryFrom<Vec<&str>> for WarpOptions {
 pub(crate) fn warp_with_progress<F>(
     src: &Dataset,
     dest: DatasetDestination,
-    mut options: Option<WarpOptions>,
+    options: Option<WarpOptions>,
     mut progress: F,
 ) -> Result<Dataset>
 where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
-    let mut fallback_options = WarpOptions::new(std::iter::empty::<&str>())?;
-    let options = options.as_mut().unwrap_or(&mut fallback_options);
+    let mut options = match options {
+        Some(options) => options,
+        None => WarpOptions::new(std::iter::empty::<&str>())?,
+    };
 
     let mut progress_state = ProgressCallbackState::new(&mut progress);
     // SAFETY: the callback and its exclusive state live through the synchronous _warp call.
@@ -37,7 +39,7 @@ where
         options.set_progress(GDAL_PROGRESS_TRAMPOLINE, progress_state.user_data());
     }
 
-    let result = _warp(src, dest, Some(options));
+    let result = _warp(src, dest, Some(&options));
     progress_state.check()?;
     result
 }
@@ -54,7 +56,7 @@ fn _warp(
 
     // SAFETY: the live source array matches its count; destination and options outlive this call.
     let dataset_out = unsafe {
-        let mut sources = vec![src.c_dataset()];
+        let mut sources = [src.c_dataset()];
         GDALWarp(
             path.as_ptr(),
             null_mut(),

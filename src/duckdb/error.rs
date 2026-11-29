@@ -2,40 +2,73 @@ use crate::control::{ErrorCategory, SpatialError};
 use std::{fmt, io};
 
 /// Errors from the optional DuckDB backend.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    #[error("invalid DuckDB input: {0}")]
     InvalidInput(&'static str),
-    #[error("unsupported DuckDB data: {0}")]
     Unsupported(&'static str),
-    #[error("DuckDB {stage} failed")]
     Engine {
         stage: &'static str,
         /// Intentionally redacted from Display and Debug.
         diagnostic: Diagnostic,
     },
-    #[error("DuckDB operation cancelled")]
     Cancelled,
-    #[error("DuckDB output exceeds {0}")]
     LimitExceeded(&'static str),
-    #[error("DuckDB batch consumer failed")]
-    Consumer(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("DuckDB filesystem operation failed: {0}")]
-    Io(#[from] io::Error),
-    #[error("DuckDB output was published, but temporary-file cleanup failed: {0}")]
+    Consumer(Box<dyn std::error::Error + Send + Sync>),
+    Io(io::Error),
     PublishedCleanup(io::Error),
-    #[error("DuckDB temporary output cleanup failed: {cleanup}")]
     Cleanup {
         /// The operation error, if cleanup followed a failed operation.
         primary: Box<Error>,
         cleanup: io::Error,
     },
-    #[error("DuckDB source registration rollback failed; session state is unconfirmed")]
     Rollback {
         primary: Box<Error>,
         rollback: Box<Error>,
     },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInput(message) => write!(f, "invalid DuckDB input: {message}"),
+            Self::Unsupported(message) => write!(f, "unsupported DuckDB data: {message}"),
+            Self::Engine { stage, .. } => write!(f, "DuckDB {stage} failed"),
+            Self::Cancelled => f.write_str("DuckDB operation cancelled"),
+            Self::LimitExceeded(limit) => write!(f, "DuckDB output exceeds {limit}"),
+            Self::Consumer(_) => f.write_str("DuckDB batch consumer failed"),
+            Self::Io(error) => write!(f, "DuckDB filesystem operation failed: {error}"),
+            Self::PublishedCleanup(error) => write!(
+                f,
+                "DuckDB output was published, but temporary-file cleanup failed: {error}"
+            ),
+            Self::Cleanup { cleanup, .. } => {
+                write!(f, "DuckDB temporary output cleanup failed: {cleanup}")
+            }
+            Self::Rollback { .. } => f.write_str(
+                "DuckDB source registration rollback failed; session state is unconfirmed",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Cleanup { primary, .. } | Self::Rollback { primary, .. } => {
+                Some(primary.as_ref())
+            }
+            Self::Io(error) | Self::PublishedCleanup(error) => Some(error),
+            Self::Consumer(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
 }
 
 /// Native diagnostics may include SQL, data, paths and signed URLs.
@@ -106,6 +139,39 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_errors_expose_primary_causes_through_the_standard_chain() {
+        use std::error::Error as _;
+
+        let error = Error::Cleanup {
+            primary: Box::new(Error::Rollback {
+                primary: Box::new(Error::InvalidInput("operation failed")),
+                rollback: Box::new(Error::InvalidInput("rollback failed")),
+            }),
+            cleanup: io::Error::other("cleanup failed"),
+        };
+        let rollback = error.source().unwrap();
+        assert!(matches!(
+            rollback.downcast_ref::<Error>(),
+            Some(Error::Rollback { .. })
+        ));
+        assert!(matches!(
+            rollback
+                .source()
+                .and_then(|cause| cause.downcast_ref::<Error>()),
+            Some(Error::InvalidInput("operation failed"))
+        ));
+
+        let published = Error::PublishedCleanup(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            published
+                .source()
+                .and_then(|cause| cause.downcast_ref::<io::Error>())
+                .map(io::Error::kind),
+            Some(io::ErrorKind::PermissionDenied)
+        );
+    }
 
     #[test]
     fn engine_errors_do_not_log_native_sql() {

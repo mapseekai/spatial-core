@@ -38,6 +38,22 @@ struct Rule {
     high: Bound<PixelValue>,
     output: PixelValue,
 }
+
+struct Interval {
+    low: f64,
+    high: f64,
+    low_closed: bool,
+    high_closed: bool,
+    output: PixelValue,
+}
+
+struct PreparedMapping {
+    intervals: Vec<Interval>,
+    nodata: Option<PixelValue>,
+    output_nodata: Option<f64>,
+    unmatched_value: Option<PixelValue>,
+}
+
 /// Classify a selected band with nonoverlapping rules; creates GTiff/Float64 by default.
 #[derive(Clone)]
 #[must_use]
@@ -121,22 +137,15 @@ impl Reclassify {
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         options::band(self.band)?;
         validate_type(self.data_type)?;
-        let _ = Self::mapping(
-            &self.rules,
-            self.nodata,
-            self.output_nodata,
-            self.unmatched,
-            self.data_type,
-            None,
-        )?;
+        let rules = self.prepare_mapping()?;
         self.job
             .run(Kind::Raster, false, control, |prepared, progress| {
                 let source = options::source_band(&prepared.inputs[0], self.band)?;
                 validate_band(&source)?;
                 let source_nodata = source.no_data_value();
-                let needs_nodata = (source_nodata.is_some() && self.nodata.is_none())
+                let needs_nodata = (source_nodata.is_some() && rules.nodata.is_none())
                     || matches!(self.unmatched, Unmatched::NoData);
-                let effective_nodata = match self.output_nodata.map(number).transpose()? {
+                let effective_nodata = match rules.output_nodata {
                     Some(value) => Some(value),
                     None if needs_nodata => Some(match source_nodata {
                         Some(value) => value,
@@ -151,12 +160,12 @@ impl Reclassify {
                 };
                 if let Some(sentinel) = effective_nodata {
                     representable(sentinel, self.data_type)?;
-                    let unmatched = match self.unmatched {
-                        Unmatched::Value(value) => Some(value),
-                        _ => None,
-                    };
-                    for value in self.rules.iter()
-                        .map(|r| r.output).chain(self.nodata).chain(unmatched)
+                    for value in rules
+                        .intervals
+                        .iter()
+                        .map(|rule| rule.output)
+                        .chain(rules.nodata)
+                        .chain(rules.unmatched_value)
                     {
                         if stored(number(value)?, self.data_type) == stored(sentinel, self.data_type) {
                             return Err(Error::invalid(
@@ -165,39 +174,7 @@ impl Reclassify {
                         }
                     }
                 }
-                let mapping = Self::mapping(
-                    &self.rules,
-                    self.nodata,
-                    self.output_nodata,
-                    self.unmatched,
-                    self.data_type,
-                    source_nodata,
-                )?;
-                let mapping = mapping
-                    .split(';')
-                    .filter(|entry| source_nodata.is_some() || !entry.starts_with("NO_DATA="))
-                    .map(|entry| {
-                        let (input, output) = entry.split_once('=').expect("compiled mapping");
-                        // Freeze source identity before assigning the derived output's different NoData metadata.
-                        let input = if input == "NO_DATA" {
-                            let value = source_nodata.expect("filtered NoData rule");
-                            if value.is_nan() {
-                                "NAN".to_owned()
-                            } else {
-                                value.to_string()
-                            }
-                        } else {
-                            input.to_owned()
-                        };
-                        let output = if output == "NO_DATA" {
-                            effective_nodata.expect("resolved NoData output").to_string()
-                        } else {
-                            output.to_owned()
-                        };
-                        format!("{input}={output}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(";");
+                let mapping = rules.serialize(source_nodata, effective_nodata, self.unmatched)?;
                 let driver = prepared.driver.as_ref().expect("typed output").short_name();
                 if matches!(driver.as_str(), "VRT" | "GDALG") {
                     return Err(Error::unsupported(
@@ -270,32 +247,27 @@ impl Reclassify {
                 failure.map_or(Ok(()), Err)
             })
     }
-    fn mapping(
-        rules: &[Rule],
-        nodata: Option<PixelValue>,
-        output_nodata: Option<PixelValue>,
-        unmatched: Unmatched,
-        data_type: DataType,
-        source_nodata: Option<f64>,
-    ) -> Result<String> {
-        if rules.is_empty() {
+    fn prepare_mapping(&self) -> Result<PreparedMapping> {
+        if self.rules.is_empty() {
             return Err(Error::invalid(
                 "at least one classification rule is required",
             ));
         }
-        let sentinel = output_nodata.map(number).transpose()?;
-        if let Some(value) = sentinel {
-            representable(value, data_type)?;
+        let output_nodata = self.output_nodata.map(number).transpose()?;
+        if let Some(value) = output_nodata {
+            representable(value, self.data_type)?;
         }
-        if sentinel.is_some() && matches!(unmatched, Unmatched::Keep) {
+        if output_nodata.is_some() && matches!(self.unmatched, Unmatched::Keep) {
             return Err(Error::invalid(
                 "Keep with a new NoData sentinel could invalidate unchanged values; classify them explicitly",
             ));
         }
         let check_output = |value| -> Result<()> {
             let value = number(value)?;
-            representable(value, data_type)?;
-            if sentinel.is_some_and(|s| s == value || s.is_nan() && value.is_nan()) {
+            representable(value, self.data_type)?;
+            if output_nodata
+                .is_some_and(|sentinel| sentinel == value || sentinel.is_nan() && value.is_nan())
+            {
                 return Err(Error::invalid(
                     "classification output collides with output NoData",
                 ));
@@ -307,9 +279,8 @@ impl Reclassify {
             }
             Ok(())
         };
-        let mut ranges = Vec::with_capacity(rules.len());
-        let mut mappings = Vec::with_capacity(rules.len() + 2);
-        for rule in rules {
+        let mut intervals = Vec::with_capacity(self.rules.len());
+        for rule in &self.rules {
             check_output(rule.output)?;
             let (low, low_closed) = endpoint(rule.low, f64::NEG_INFINITY)?;
             let (high, high_closed) = endpoint(rule.high, f64::INFINITY)?;
@@ -318,9 +289,63 @@ impl Reclassify {
                     "classification interval is empty or reversed",
                 ));
             }
-            ranges.push((low, high, low_closed, high_closed));
-            // GDAL expands NO_DATA to a singleton interval, so exclude it from ordinary ranges.
-            if let Some(nodata) = source_nodata.filter(|v| v.is_finite())
+            intervals.push(Interval {
+                low,
+                high,
+                low_closed,
+                high_closed,
+                output: rule.output,
+            });
+        }
+        let mut sorted: Vec<_> = intervals.iter().collect();
+        sorted.sort_by(|a, b| a.low.total_cmp(&b.low));
+        for pair in sorted.windows(2) {
+            let (left, right) = (pair[0], pair[1]);
+            if left.high > right.low
+                || left.high == right.low && left.high_closed && right.low_closed
+            {
+                return Err(Error::invalid(
+                    "classification rules overlap or duplicate a value",
+                ));
+            }
+        }
+        if let Some(value) = self.nodata {
+            check_output(value)?;
+        }
+        let unmatched_value = match self.unmatched {
+            Unmatched::Value(value) => {
+                check_output(value)?;
+                Some(value)
+            }
+            _ => None,
+        };
+        Ok(PreparedMapping {
+            intervals,
+            nodata: self.nodata,
+            output_nodata,
+            unmatched_value,
+        })
+    }
+}
+
+impl PreparedMapping {
+    fn serialize(
+        &self,
+        source_nodata: Option<f64>,
+        effective_nodata: Option<f64>,
+        unmatched: Unmatched,
+    ) -> Result<String> {
+        let mut entries = Vec::with_capacity(self.intervals.len() + 2);
+        for &Interval {
+            low,
+            high,
+            low_closed,
+            high_closed,
+            output,
+        } in &self.intervals
+        {
+            // Keep the source NoData singleton separate from ordinary ranges.
+            if let Some(nodata) = source_nodata.filter(|value| value.is_finite())
                 && (nodata > low || nodata == low && low_closed)
                 && (nodata < high || nodata == high && high_closed)
             {
@@ -330,47 +355,36 @@ impl Reclassify {
                     ));
                 }
                 if low < nodata {
-                    mappings.push(range_mapping(low, nodata, low_closed, false, rule.output));
+                    entries.push(range_mapping(low, nodata, low_closed, false, output));
                 }
                 if nodata < high {
-                    mappings.push(range_mapping(nodata, high, false, high_closed, rule.output));
+                    entries.push(range_mapping(nodata, high, false, high_closed, output));
                 }
             } else {
-                mappings.push(range_mapping(
-                    low,
-                    high,
-                    low_closed,
-                    high_closed,
-                    rule.output,
-                ));
+                entries.push(range_mapping(low, high, low_closed, high_closed, output));
             }
         }
-        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for pair in ranges.windows(2) {
-            if pair[0].1 > pair[1].0 || pair[0].1 == pair[1].0 && pair[0].3 && pair[1].2 {
-                return Err(Error::invalid(
-                    "classification rules overlap or duplicate a value",
-                ));
-            }
+        let output_nodata = effective_nodata.map(PixelValue::Float);
+        if let Some((input, output)) = source_nodata.zip(self.nodata.or(output_nodata)) {
+            // Freeze the source identity before assigning the output's NoData metadata.
+            let input = if input.is_nan() {
+                "NAN".to_owned()
+            } else {
+                input.to_string()
+            };
+            entries.push(format!("{input}={output}"));
         }
-        let no_data = output_nodata.map_or_else(|| "NO_DATA".to_owned(), |v| v.to_string());
-        let no_data_mapping = if let Some(value) = nodata {
-            check_output(value)?;
-            value.to_string()
+        let default_value = if matches!(unmatched, Unmatched::NoData) {
+            output_nodata
         } else {
-            no_data.clone()
+            self.unmatched_value
         };
-        mappings.push(format!("NO_DATA={no_data_mapping}"));
-        match unmatched {
-            Unmatched::Error => {}
-            Unmatched::NoData => mappings.push(format!("DEFAULT={no_data}")),
-            Unmatched::Keep => mappings.push("DEFAULT=PASS_THROUGH".into()),
-            Unmatched::Value(value) => {
-                check_output(value)?;
-                mappings.push(format!("DEFAULT={value}"));
-            }
+        if let Some(output) = default_value {
+            entries.push(format!("DEFAULT={output}"));
+        } else if matches!(unmatched, Unmatched::Keep) {
+            entries.push("DEFAULT=PASS_THROUGH".into());
         }
-        Ok(mappings.join(";"))
+        Ok(entries.join(";"))
     }
 }
 fn range_mapping(
@@ -424,6 +438,20 @@ fn stored(value: f64, data_type: DataType) -> f64 {
 #[cfg(all(test, gdal_3_12))]
 mod tests {
     use super::*;
+    #[test]
+    fn overlapping_rules_fail_before_opening_the_source() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let output = dir.path().join("output.tif");
+        let error = Reclassify::new(dir.path().join("missing.tif"), &output)
+            .range(0..=2, 10)
+            .range(2..=4, 20)
+            .run()
+            .unwrap_err();
+        assert!(error.to_string().contains("classification rules overlap"));
+        assert!(!output.exists());
+        Ok(())
+    }
+
     #[test]
     fn reclassification_validates_only_the_selected_band() -> anyhow::Result<()> {
         use super::super::test_support::{fixture, pixels};
