@@ -8,13 +8,21 @@ use gdal::{
     Dataset,
     spatial_ref::{AxisMappingStrategy, SpatialRef},
 };
-use std::path::PathBuf;
+use std::{fmt, path::PathBuf};
 
 /// Input raster path, independent of any OutDB server reference.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RasterSource {
     path: PathBuf,
     options: GdalOptions,
+}
+
+impl fmt::Debug for RasterSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RasterSource")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RasterSource {
@@ -266,6 +274,17 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raster_source_debug_omits_input_location_and_configuration_values() -> anyhow::Result<()> {
+        let source = RasterSource::new("fixture-raster-location")
+            .gdal_options(GdalOptions::default().set("FIXTURE_OPTION", "fixture-config-value")?);
+        let debug = format!("{source:?} {source:#?}");
+        assert!(debug.contains("RasterSource"));
+        assert!(!debug.contains("fixture-raster-location"));
+        assert!(!debug.contains("fixture-config-value"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_huge_raster_is_rejected_before_reading_or_materializing_windows()

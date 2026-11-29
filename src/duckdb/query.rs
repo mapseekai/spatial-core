@@ -98,6 +98,8 @@ impl Query<'_> {
     /// Consume one native Arrow batch at a time, without materializing a Vec.
     /// A callback can already have consumed a prefix when an error is returned;
     /// only an Ok report means the complete query succeeded. Panics unwind in Rust.
+    /// A callback's [Error::Consumer] takes precedence over cancellation
+    /// observed after the callback returns.
     pub fn for_each_batch(
         self,
         control: &Control<'_>,
@@ -221,7 +223,9 @@ pub(crate) fn controlled<T>(
         monitor
             .join()
             .map_err(|_| Error::InvalidInput("cancellation monitor panicked"))?;
-        control.check()?;
+        if !matches!(&result, Err(Error::Consumer(_))) {
+            control.check()?;
+        }
         result
     })
 }
@@ -394,6 +398,36 @@ mod tests {
             .unwrap();
         assert_eq!(report.rows, 0);
         assert_eq!(report.schema.field(0).name(), "id");
+        session.close().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires version-matched Spatial/httpfs extensions"]
+    fn consumer_error_survives_cancellation_at_batch_completion() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = test_session(directory.path());
+        let token = Cancellation::default();
+        let result = session
+            .query("SELECT 1", [])
+            .for_each_batch(&Control::from(&token), |_| {
+                token.cancel();
+                Err(Error::Consumer(
+                    std::io::Error::other("batch rejected").into(),
+                ))
+            });
+        assert!(matches!(
+            result,
+            Err(Error::Consumer(error)) if error.to_string() == "batch rejected"
+        ));
+
+        let token = Cancellation::default();
+        let result = session
+            .query("SELECT 1", [])
+            .for_each_batch(&Control::from(&token), |_| {
+                token.cancel();
+                Ok(())
+            });
+        assert!(matches!(result, Err(Error::Cancelled)));
         session.close().unwrap();
     }
 

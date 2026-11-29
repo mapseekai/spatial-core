@@ -28,8 +28,7 @@ impl TryFrom<Vec<&str>> for TranslateOptions {
 /// [program docs]: https://gdal.org/programs/ogr2ogr.html
 ///
 ///
-#[allow(dead_code)]
-pub fn translate(
+pub(crate) fn translate(
     src: &Dataset,
     dest: DatasetDestination,
     options: Option<TranslateOptions>,
@@ -37,18 +36,19 @@ pub fn translate(
     _translate(src, dest, options.as_ref())
 }
 
-#[allow(dead_code)]
 pub(crate) fn translate_with_progress<F>(
     src: &Dataset,
     dest: DatasetDestination,
-    mut options: Option<TranslateOptions>,
+    options: Option<TranslateOptions>,
     mut progress: F,
 ) -> Result<Dataset>
 where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
-    let mut fallback_options = TranslateOptions::new(std::iter::empty::<&str>())?;
-    let options = options.as_mut().unwrap_or(&mut fallback_options);
+    let mut options = match options {
+        Some(options) => options,
+        None => TranslateOptions::new(std::iter::empty::<&str>())?,
+    };
 
     let mut progress_state = ProgressCallbackState::new(&mut progress);
     // SAFETY: the callback and its exclusive state live through the synchronous _translate call.
@@ -56,7 +56,7 @@ where
         options.set_progress(GDAL_PROGRESS_TRAMPOLINE, progress_state.user_data());
     }
 
-    let result = _translate(src, dest, Some(options));
+    let result = _translate(src, dest, Some(&options));
     progress_state.check()?;
     result
 }
