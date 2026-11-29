@@ -8,7 +8,7 @@ use crate::{
         ffi::{checked_gdal_call, last_null_pointer_err},
         query::{self, inspect_error},
     },
-    operation::{Control, Error, Report, Result, Stage},
+    operation::{Control, Error, ErrorKind, Report, Result, Stage},
 };
 use gdal::{
     spatial_ref::SpatialRef,
@@ -36,6 +36,9 @@ pub enum OverlayOperation {
     Erase,
 }
 /// Overlay two independently opened layer cursors into a new GPKG by default.
+///
+/// Attribute selection uses exact names. The operation rejects a selected name
+/// that matches more than one source field ignoring ASCII case.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct Overlay {
@@ -413,6 +416,19 @@ fn select_fields(
                 .iter()
                 .find(|f| &f.name == name)
                 .ok_or_else(|| Error::invalid("selected overlay field does not exist"))?;
+            // OGR maps every source field to the output case-insensitively.
+            if all
+                .iter()
+                .filter(|candidate| candidate.name.eq_ignore_ascii_case(name))
+                .nth(1)
+                .is_some()
+            {
+                return Err(Error::new(
+                    ErrorKind::InvalidArgument,
+                    Stage::Inspect,
+                    format!("selected overlay field {name:?} matches multiple source fields ignoring case"),
+                ));
+            }
             Ok(Field {
                 name: format!("{prefix}{name}"),
                 kind: field.kind,
@@ -645,6 +661,57 @@ mod tests {
 
     const SQUARE: &str = r#"{"type":"Polygon","coordinates":[[[0,0],[2,0],[2,2],[0,2],[0,0]]]}"#;
     const OVERLAP: &str = r#"{"type":"Polygon","coordinates":[[[1,0],[3,0],[3,2],[1,2],[1,0]]]}"#;
+
+    #[test]
+    fn selected_fields_with_case_ambiguous_sources_fail_before_creation() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ambiguous = dir.path().join("ambiguous.geojson");
+        let unambiguous = dir.path().join("unambiguous.geojson");
+        let output = dir.path().join("result.gpkg");
+        std::fs::write(
+            &ambiguous,
+            format!(
+                r#"{{"type":"Feature","properties":{{"Code":11,"CODE":22,"keep":42}},"geometry":{SQUARE}}}"#
+            ),
+        )?;
+        std::fs::write(
+            &unambiguous,
+            format!(r#"{{"type":"Feature","properties":{{"Code":33}},"geometry":{OVERLAP}}}"#),
+        )?;
+
+        for overlay in [
+            Overlay::new(&ambiguous, &unambiguous, &output).input_fields(["Code"]),
+            Overlay::new(&unambiguous, &ambiguous, &output).method_fields(["CODE"]),
+            Overlay::new(&unambiguous, &ambiguous, &output)
+                .operation(OverlayOperation::Update)
+                .input_fields(["Code"]),
+        ] {
+            let error = overlay.run().unwrap_err();
+            assert_eq!(error.kind(), crate::operation::ErrorKind::InvalidArgument);
+            assert_eq!(
+                error.output_state(),
+                crate::operation::OutputState::NotModified
+            );
+            assert!(!output.exists());
+        }
+
+        let _ = Overlay::new(&ambiguous, &unambiguous, &output)
+            .input_fields(["keep"])
+            .method_fields(["Code"])
+            .run()?;
+        let dataset = gdal::Dataset::open(&output)?;
+        let mut layer = dataset.layer(0)?;
+        let feature = layer.features().next().expect("one intersection feature");
+        assert_eq!(
+            integer(&feature, feature.field_index("input_keep")?)?,
+            Some(42)
+        );
+        assert_eq!(
+            integer(&feature, feature.field_index("method_Code")?)?,
+            Some(33)
+        );
+        Ok(())
+    }
 
     #[test]
     fn projected_schema_and_values_survive_the_native_overlay() -> anyhow::Result<()> {

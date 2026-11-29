@@ -302,6 +302,49 @@ pub(super) fn write_issue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_checks_reject_nested_curves_and_accept_linear_collections() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collections.gpkg");
+        let mut dataset =
+            gdal::DriverManager::get_driver_by_name("GPKG")?.create_vector_only(&path)?;
+        for (name, wkt) in [
+            (
+                "linear",
+                "GEOMETRYCOLLECTION (GEOMETRYCOLLECTION (LINESTRING (0 0,1 1,2 0)))",
+            ),
+            (
+                "curved",
+                "GEOMETRYCOLLECTION (GEOMETRYCOLLECTION (CIRCULARSTRING (0 0,1 1,2 0)))",
+            ),
+        ] {
+            let layer = dataset.create_layer(LayerOptions {
+                name,
+                ty: OGRwkbGeometryType::wkbGeometryCollection,
+                ..Default::default()
+            })?;
+            let mut feature = gdal::vector::Feature::new(layer.defn())?;
+            feature.set_geometry(gdal::vector::Geometry::from_wkt(wkt)?)?;
+            feature.create(&layer)?;
+        }
+        dataset.close()?;
+
+        let source = LayerSource::new(&path);
+        let linear = CheckGeometry::new(source.clone().layer("linear"))
+            .check_simple(true)
+            .run()?;
+        assert_eq!(linear.value().checked, 1);
+        assert!(linear.value().is_valid());
+
+        let error = CheckGeometry::new(source.layer("curved"))
+            .check_simple(true)
+            .run()
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::operation::ErrorKind::Unsupported);
+        Ok(())
+    }
+
     #[test]
     fn empty_policy_and_line_simplicity_are_independent_of_validity() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

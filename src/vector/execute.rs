@@ -230,11 +230,12 @@ pub(super) fn geos(minor: u32) -> Result<()> {
 }
 pub(super) fn linear_xy(geometry: &gdal::vector::Geometry) -> Result<()> {
     let kind = geometry.geometry_type();
-    // SAFETY: these functions inspect only the geometry type code.
+    // SAFETY: these predicates read the type code or borrow the live geometry.
     if unsafe {
         gdal_sys::OGR_GT_HasZ(kind) != 0
             || gdal_sys::OGR_GT_HasM(kind) != 0
             || gdal_sys::OGR_GT_IsNonLinear(kind) != 0
+            || gdal_sys::OGR_G_HasCurveGeometry(geometry.c_geometry(), 0) != 0
     } {
         Err(Error::unsupported(
             "analysis requires linear XY geometries; normalize explicitly with Translate",

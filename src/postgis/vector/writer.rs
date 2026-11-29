@@ -520,6 +520,77 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
+    async fn timestamp_excess_digits_must_be_zero_even_beyond_nanoseconds() -> anyhow::Result<()> {
+        let schema = VectorSchema::new(
+            vec![
+                ColumnSchema::new("local_time", PostgresType::Timestamp(6))?,
+                ColumnSchema::new("offset_time", PostgresType::TimestampTz(6))?,
+            ],
+            GeometryColumn::new("geom", GeometryKind::Point, CoordinateDimension::Xy, 4326)?,
+        )?;
+        let fixture = |local_time: &str, offset_time: &str| {
+            json_file(&format!(
+                r#"{{"type":"Feature","properties":{{"local_time":"{local_time}","offset_time":"{offset_time}"}},"geometry":{{"type":"Point","coordinates":[1,2]}}}}"#
+            ))
+        };
+        let local = "2026-01-02T12:00:00.123456000000";
+        let offset = "2026-01-02T12:00:00.123456000000+08:00";
+        let valid = fixture(local, offset)?;
+        let db = TestDb::new().await?;
+        let result = async {
+            let name = "timestamps";
+            let control = WriteControl::default();
+            let source =
+                |path: &std::path::Path| VectorSource::new(path).open_option("DATE_AS_STRING=YES");
+            db.vector(name)?
+                .schema(schema.clone())
+                .write(source(valid.path()), &control)
+                .await?;
+            let sql = format!(
+                "SELECT local_time, offset_time FROM {}",
+                db.table(name)?.sql()
+            );
+            let read_back = async || -> anyhow::Result<()> {
+                let row = db.pool.get().await?.query_one(&sql, &[]).await?;
+                assert_eq!(
+                    row.get::<_, chrono::NaiveDateTime>(0).to_string(),
+                    "2026-01-02 12:00:00.123456"
+                );
+                assert_eq!(
+                    row.get::<_, chrono::DateTime<chrono::Utc>>(1).to_rfc3339(),
+                    "2026-01-02T04:00:00.123456+00:00"
+                );
+                Ok(())
+            };
+            read_back().await?;
+
+            for (local, offset) in [
+                ("2026-01-02T13:00:00.1234560001", offset),
+                (local, "2026-01-02T14:00:00.1234560001+08:00"),
+            ] {
+                let invalid = fixture(local, offset)?;
+                let error = db
+                    .vector(name)?
+                    .mode(WriteMode::ReplaceRows)
+                    .schema(schema.clone())
+                    .write(source(invalid.path()), &control)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(error.primary(), PostGisError::InvalidInput(_)),
+                    "{error:?}"
+                );
+                read_back().await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        db.cleanup().await?;
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS test database"]
     async fn native_read_failures_and_cancel_preserve_committed_target() -> anyhow::Result<()> {
         let db = TestDb::new().await?;
         let result = async {

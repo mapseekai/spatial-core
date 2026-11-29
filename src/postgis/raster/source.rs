@@ -1,6 +1,7 @@
 use super::{RasterSchema, RasterStorage, RasterWriteOptions, wkb::TileEncoder};
 use crate::{
     config::gdal::GdalOptions,
+    gdal_ext::raster::mask_is_all_valid_or_band_nodata,
     postgis::{PostGisError, stream::SourceStream},
     raster::{tiling::TileWindows, warp_to_path_with_progress},
 };
@@ -74,13 +75,12 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
             let band = input
                 .rasterband(index)
                 .map_err(|e| PostGisError::source(0, e))?;
-            let mask = band.mask_flags().map_err(|e| PostGisError::source(0, e))?;
-            if (!mask.is_all_valid() && !mask.is_nodata())
+            if !mask_is_all_valid_or_band_nodata(&band).map_err(|e| PostGisError::source(0, e))?
                 || band.scale().is_some_and(|v| v != 1.0)
                 || band.offset().is_some_and(|v| v != 0.0)
             {
                 return Err(PostGisError::Unsupported(
-                    "independent masks and band scale/offset require explicit conversion".into(),
+                    "shared NoData, independent masks, alpha masks and band scale/offset require explicit conversion".into(),
                 ));
             }
         }

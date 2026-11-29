@@ -156,6 +156,7 @@ impl<'a> PostGisRasterWriter<'a> {
         self
     }
     /// Import a raster; the report is returned only after confirmed COMMIT.
+    /// Normalize shared NoData and independent or alpha masks to per-band NoData first.
     /// # Errors
     /// Rejects unsupported pixels, invalid grids, budget excess, target mismatch,
     /// inaccessible inputs and database failures. OutDB requires server-side access.
@@ -215,6 +216,91 @@ mod tests {
         PostGisError,
         test_support::{TestDb, raster_file},
     };
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS Raster database"]
+    async fn joint_nodata_requires_normalization_before_writing() -> anyhow::Result<()> {
+        use crate::postgis::test_support::make_server_readable;
+        use gdal::{Dataset, DriverManager, Metadata, raster::Buffer, spatial_ref::SpatialRef};
+
+        let joint = tempfile::NamedTempFile::with_suffix(".tif")?;
+        let normalized = tempfile::NamedTempFile::with_suffix(".tif")?;
+        let driver = DriverManager::get_driver_by_name("GTiff")?;
+        for (file, nodata) in [(&joint, None), (&normalized, Some(255u8))] {
+            let mut dataset = driver.create_with_band_type::<u8, _>(file.path(), 2, 1, 2)?;
+            dataset.set_spatial_ref(&SpatialRef::from_epsg(4326)?)?;
+            dataset.set_geo_transform(&[0., 1., 0., 1., 0., -1.])?;
+            if nodata.is_none() {
+                dataset.set_metadata_item("NODATA_VALUES", "0 0", "")?;
+            }
+            for (index, valid_pixel) in [(1, 0), (2, 7)] {
+                let mut band = dataset.rasterband(index)?;
+                band.set_no_data_value(nodata.map(f64::from))?;
+                band.write(
+                    (0, 0),
+                    (2, 1),
+                    &mut Buffer::new((2, 1), vec![nodata.unwrap_or(0), valid_pixel]),
+                )?;
+            }
+            dataset.close()?;
+        }
+        make_server_readable(joint.path())?;
+        let input = Dataset::open(joint.path())?;
+        assert_eq!(
+            input
+                .rasterband(1)?
+                .open_mask_band()?
+                .read_band_as::<u8>()?
+                .data(),
+            [0, 255]
+        );
+        input.close()?;
+
+        let db = TestDb::new().await?;
+        let result = async {
+            let table = db.table("raster_nodata")?;
+            let control = WriteControl::default();
+            let options = RasterWriteOptions::default().tile_layout(TileLayout::Whole);
+            PostGisRasterWriter::new(&db.client, table.clone())
+                .options(options.clone())
+                .write(RasterSource::new(normalized.path()), &control)
+                .await?;
+            let sql = format!(
+                "SELECT tableoid::text, ST_SRID(rast), ST_Value(rast, 1, 1, 1), ST_Value(rast, 2, 1, 1), ST_Value(rast, 1, 2, 1), ST_Value(rast, 2, 2, 1) FROM {}",
+                table.sql()
+            );
+            let before = db.pool.get().await?.query_one(&sql, &[]).await?;
+            let check_pixels = |row: &tokio_postgres::Row| {
+                assert_eq!(row.get::<_, i32>(1), 4326);
+                assert_eq!(row.get::<_, Option<f64>>(2), None);
+                assert_eq!(row.get::<_, Option<f64>>(3), None);
+                assert_eq!(row.get::<_, f64>(4), 0.);
+                assert_eq!(row.get::<_, f64>(5), 7.);
+            };
+            check_pixels(&before);
+
+            db.pool.get().await?.batch_execute("SET postgis.enable_outdb_rasters = true; SET postgis.gdal_enabled_drivers = 'GTiff'").await?;
+            let options = options.mode(WriteMode::ReplaceTable);
+            let outdb = RasterStorage::OutDb {
+                server_path: joint.path().to_str().expect("UTF-8 fixture path").into(),
+            };
+            for options in [options.clone(), options.clone().target_srid(3857), options.storage(outdb)] {
+                let error = PostGisRasterWriter::new(&db.client, table.clone())
+                    .options(options)
+                    .write(RasterSource::new(joint.path()), &control)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error.primary(), PostGisError::Unsupported(_)), "{error:?}");
+                let after = db.pool.get().await?.query_one(&sql, &[]).await?;
+                assert_eq!(after.get::<_, &str>(0), before.get::<_, &str>(0));
+                check_pixels(&after);
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        db.cleanup().await?;
+        result
+    }
 
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS Raster database"]
