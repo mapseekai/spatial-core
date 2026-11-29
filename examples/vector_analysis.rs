@@ -9,8 +9,15 @@ use spatial_core::vector::{
 };
 use std::{path::PathBuf, time::Instant};
 fn main() -> anyhow::Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     anyhow::ensure!(args.len() <= 2, "usage: vector_analysis [INPUT [LAYER]]");
+    let layer = args
+        .get(1)
+        .map(|name| {
+            name.to_str()
+                .ok_or_else(|| anyhow::anyhow!("layer must be UTF-8"))
+        })
+        .transpose()?;
     let dir = tempfile::tempdir()?;
     let start = Instant::now();
     let input = if let Some(path) = args.first() {
@@ -45,11 +52,8 @@ fn main() -> anyhow::Result<()> {
         .feature_count(vector::ScanMode::Exact)
         .extent(vector::ScanMode::Exact)
         .run()?;
-    let layer = args
-        .get(1)
-        .cloned()
-        .unwrap_or_else(|| schema.value().layers[0].name.clone());
-    let source = LayerSource::new(&input).layer(&layer);
+    let layer = layer.unwrap_or_else(|| schema.value().layers[0].name.as_str());
+    let source = LayerSource::new(&input).layer(layer);
     let check = CheckGeometry::new(source.clone()).sample_limit(10).run()?;
     println!(
         "{} layer={layer}: checked={}, invalid={}, null={}, empty={}",

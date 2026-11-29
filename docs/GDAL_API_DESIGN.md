@@ -28,7 +28,6 @@
 | `src/control.rs` | 已有可共享的取消 token | 直接复用，不另造取消 token |
 | `src/gdal_ext/raster/progress.rs` | 已有 C 回调、进度规范化和 panic 捕获 | 移到共享位置，增加取消原因与 panic 原因记录 |
 | `src/raster/convert.rs` | 公共进度类型位于 raster，已有多个 GDAL 操作 | 迁移共享类型及必要调用，raster 新 builder 后续再做 |
-| `src/gdal_ext/destination.rs` | 现有 raster/vector 句柄交接辅助 | 复核所有权；不直接作为新公共输出类型 |
 | `src/gdal_ext/ffi.rs` | CPL 错误、路径到 C 字符串等辅助 | 复用可用部分，修正路径的有损字符串转换 |
 
 内部迁移还必须覆盖 `src/postgis/mod.rs` 的测试辅助模块和 `src/postgis/vector/source.rs` 中通过矢量转换生成 fixture 的测试，以及 raster 的 translate、warp、DEM 回调和 `examples/raster_convert.rs`。公共导出、README、测试说明、第三方归属说明也在交付范围内。
@@ -358,7 +357,6 @@ src/
 ├── gdal_ext/
 │   ├── mod.rs
 │   ├── ffi.rs                   # CPL 错误与路径转换等小型 FFI 工具
-│   ├── destination.rs           # 现有 raster 路径需要的私有 helper
 │   ├── progress.rs              # 从 raster/progress.rs 移出，C trampoline 与中止状态
 │   ├── diagnostics.rs           # 线程局部 error handler guard、有界诊断收集
 │   ├── vector/

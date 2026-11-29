@@ -1,0 +1,70 @@
+name: GDAL Parquet
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@18f0487477426dce244608110aa2660c2893deb7 # 1.98.1
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libclang-dev pkg-config
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install llvm pkg-config
+      - name: Install GDAL 3.12.2 with Parquet
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          micromamba-version: 2.10.0-0
+          environment-name: gdal-parquet
+          create-args: >-
+            --override-channels --channel conda-forge --strict-channel-priority
+            libgdal-core==3.12.2 libgdal-arrow-parquet==3.12.2
+          init-shell: none
+          post-cleanup: all
+          micromamba-root-path: ${{ runner.temp }}/micromamba
+          micromamba-binary-path: ${{ runner.temp }}/micromamba-bin/micromamba
+      - name: Verify GDAL and run the Parquet roundtrip
+        shell: micromamba-shell {0}
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          export GDAL_HOME="$CONDA_PREFIX"
+          export GDAL_INCLUDE_DIR="$GDAL_HOME/include"
+          export GDAL_LIB_DIR="$GDAL_HOME/lib"
+          export GDAL_DATA="$GDAL_HOME/share/gdal"
+          export GDAL_DRIVER_PATH="$GDAL_HOME/lib/gdalplugins"
+          export PROJ_DATA="$GDAL_HOME/share/proj"
+          export PROJ_NETWORK=OFF
+          export PKG_CONFIG_PATH="$GDAL_HOME/lib/pkgconfig"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+          fi
+          export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-rpath,$GDAL_LIB_DIR"
+
+          bash scripts/ci/check-gdal.sh "$GDAL_HOME" 3.12.2
+          ogrinfo --format Parquet | sed -n '1,12p'
+          cargo test --locked --lib vector::translate::tests::optional_geoparquet_roundtrip \
+            -- --ignored --exact | tee "$RUNNER_TEMP/gdal-parquet.log"
+          if ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/gdal-parquet.log"; then
+            echo "::error::Expected exactly one passing GDAL Parquet regression test"
+            exit 1
+          fi

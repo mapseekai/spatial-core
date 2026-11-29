@@ -50,6 +50,9 @@ pub enum PostGisError {
     /// COMMIT was sent, but the server's result could not be confirmed.
     #[error("commit outcome unknown: {0}")]
     CommitOutcomeUnknown(#[source] tokio_postgres::Error),
+    /// The PostgreSQL client reported an error while sending a cancellation request.
+    #[error("could not send PostgreSQL cancellation request")]
+    CancelDelivery(#[source] tokio_postgres::Error),
     /// Cancellation delivery or rollback exceeded the cleanup deadline; the connection is discarded.
     #[error("database cleanup timed out")]
     CleanupTimeout,
@@ -110,7 +113,7 @@ impl SpatialError for PostGisError {
             Self::ResourceLimit(_) => ErrorCategory::ResourceLimit,
             Self::Cancelled => ErrorCategory::Cancelled,
             Self::CommitOutcomeUnknown(_) => ErrorCategory::UnknownOutcome,
-            Self::CleanupTimeout => ErrorCategory::Cleanup,
+            Self::CancelDelivery(_) | Self::CleanupTimeout => ErrorCategory::Cleanup,
             Self::Source { .. } | Self::Database { .. } | Self::Pool(_) | Self::Worker(_) => {
                 ErrorCategory::Execution
             }
@@ -119,7 +122,10 @@ impl SpatialError for PostGisError {
     }
 
     fn has_cleanup_failure(&self) -> bool {
-        matches!(self, Self::Cleanup { .. } | Self::CleanupTimeout)
+        matches!(
+            self,
+            Self::Cleanup { .. } | Self::CancelDelivery(_) | Self::CleanupTimeout
+        )
     }
 }
 

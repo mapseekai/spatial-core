@@ -1,4 +1,3 @@
-use super::super::destination::DatasetDestination;
 use super::super::ffi::last_null_pointer_err;
 use crate::gdal_ext::progress::{GDAL_PROGRESS_TRAMPOLINE, ProgressCallbackState};
 use crate::raster::convert::GdalOperationProgress;
@@ -7,7 +6,10 @@ use gdal::{
     errors::{GdalError, Result},
 };
 use gdal_sys::{GDALTranslate, GDALTranslateOptions};
-use std::ptr::{null, null_mut};
+use std::{
+    ffi::CStr,
+    ptr::{null, null_mut},
+};
 
 pub(crate) use super::utility::TranslateOptions;
 
@@ -25,23 +27,25 @@ impl TryFrom<Vec<&str>> for TranslateOptions {
 /// [gdal_translate options]: https://gdal.org/en/stable/programs/gdal_translate.html
 pub(crate) fn translate(
     src: &Dataset,
-    dest: DatasetDestination,
+    path: &CStr,
     options: Option<TranslateOptions>,
 ) -> Result<Dataset> {
-    _translate(src, dest, options.as_ref())
+    _translate(src, path, options.as_ref())
 }
 
 pub(crate) fn translate_with_progress<F>(
     src: &Dataset,
-    dest: DatasetDestination,
-    mut options: Option<TranslateOptions>,
+    path: &CStr,
+    options: Option<TranslateOptions>,
     mut progress: F,
 ) -> Result<Dataset>
 where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
-    let mut fallback_options = TranslateOptions::new(std::iter::empty::<&str>())?;
-    let options = options.as_mut().unwrap_or(&mut fallback_options);
+    let mut options = match options {
+        Some(options) => options,
+        None => TranslateOptions::new(std::iter::empty::<&str>())?,
+    };
 
     let mut progress_state = ProgressCallbackState::new(&mut progress);
     // SAFETY: the callback and its exclusive state live through the synchronous _translate call.
@@ -49,18 +53,16 @@ where
         options.set_progress(GDAL_PROGRESS_TRAMPOLINE, progress_state.user_data());
     }
 
-    let result = _translate(src, dest, Some(options));
+    let result = _translate(src, path, Some(&options));
     progress_state.check()?;
     result
 }
 
 fn _translate(
     datasets: &Dataset,
-    dest: DatasetDestination,
+    path: &CStr,
     options: Option<&TranslateOptions>,
 ) -> Result<Dataset> {
-    let DatasetDestination::Path(path) = dest;
-
     let c_options = options
         .map(|x| x.c_options as *const GDALTranslateOptions)
         .unwrap_or(null());
@@ -82,6 +84,7 @@ fn _translate(
 #[cfg(test)]
 mod tests {
     use super::{translate, translate_with_progress};
+    use crate::gdal_ext::ffi;
     use gdal::{Dataset, DriverManager};
     use tempfile::tempdir;
 
@@ -102,8 +105,12 @@ mod tests {
         create_test_geotiff(&src);
 
         let dataset = &Dataset::open(&src).expect("fixture should be readable");
-        translate(dataset, out.try_into().expect("destination path"), None)
-            .expect("translate should succeed");
+        translate(
+            dataset,
+            &ffi::path_to_c_string(&out).expect("destination path"),
+            None,
+        )
+        .expect("translate should succeed");
     }
 
     #[test]
@@ -118,7 +125,7 @@ mod tests {
 
         translate_with_progress(
             dataset,
-            out.try_into().expect("destination path"),
+            &ffi::path_to_c_string(&out).expect("destination path"),
             None,
             |progress| {
                 fractions.push(progress.fraction);

@@ -60,15 +60,19 @@ DuckDB CI 使用 Cargo 默认 Debug 信息设置，保留原生分配器断言�
 
 默认检查还运行 `vector_convert` 示例及矢量转换回归：GPKG、GeoJSON、FlatGeobuf、Shapefile 的真实写入和读回；四种写入模式；schema/CRS 追加预检；字段引用、SQL、过滤和驱动选项；多文件/路径别名保护；空表、NULL、整数、Z/M/ZM、混合几何、显式修复和跳过失败；取消/panic、诊断隔离、原生工作线程回调以及关闭错误组合。
 
-本 API 要求构建及运行 GDAL >= 3.7；复杂字段引用需 3.9+。可选 GeoParquet 测试单独执行，缺驱动必须失败，不能记为通过：
+本 API 要求构建及运行 GDAL >= 3.7，复杂字段引用需 3.9+。
+
+[GDAL Parquet](../.github/workflows/gdal-parquet.yml) 在 Ubuntu 24.04 和 macOS 15 独立运行 GeoParquet 往返回归。两个作业均从 conda-forge 安装 3.12.2 版的 `libgdal-core` 和 `libgdal-arrow-parquet`，核对实际加载的 GDAL 库，并确认恰好执行一项回归且通过。
+
+本地安装带 Parquet 驱动的 GDAL 后，可单独运行同一个用例。
 
 ```sh
-cargo test --locked --lib vector::translate::tests::optional_geoparquet_roundtrip -- --ignored
+cargo test --locked --lib vector::translate::tests::optional_geoparquet_roundtrip -- --ignored --exact
 ```
 
 `test-postgis.sh` 只选择 `postgis::` 下的 ignored 数据库测试，不会误运行可选 Parquet 项。PGDUMP 默认回归仅检查生成 SQL，不执行 SQL。
 
-桌面或其他真实数据可用 `cargo run --locked --example vector_convert -- INPUT NEW_OUTPUT DRIVER [LAYER]` 转换并重新打开核对要素数。输出须使用新临时目录；大文件耗时、内存观察、字段/CRS 抽检另记，不把要素数相同等同于无损。GDAL 3.12.2 实测 FlatGeobuf 字符串 NULL 在读回时可能为空串，Shapefile 的字段名/类型也存在格式限制；这些限制由回归明确区分。
+桌面或其他真实数据可用 `cargo run --locked --example vector_convert -- INPUT NEW_OUTPUT DRIVER [LAYER]` 转换。示例重新打开可读回的输出并核对要素数。`PGDUMP` 仅检查生成的 SQL 文件非空。输出须使用新临时目录；大文件耗时、内存观察、字段/CRS 抽检另记，不把要素数相同等同于无损。GDAL 3.12.2 实测 FlatGeobuf 字符串 NULL 在读回时可能为空串，Shapefile 的字段名/类型也存在格式限制；这些限制由回归明确区分。
 
 关闭错误组合通过最小私有 `record_close` 故障接缝验证，不模拟整个 GDAL。它证明主错误及两个关闭错误不会互相覆盖；另用真实 NativeBuildVrt 向目录路径写入，覆盖延迟写入时 GDALClose 返回成功但 CPL 报失败的路径，核对 `Close / CloseOutput`、诊断与清理错误。该回归分别使用空 Control 和仅取消 token；不等于对所有驱动或真实磁盘耗尽做了故障注入。
 

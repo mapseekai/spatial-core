@@ -8,7 +8,7 @@
 
 源码核对日期为 2026-11-12。本地基线为 `dab0024d712453dd02fb1aebac80ac765aaa72ab`；参考实现固定到 [OxiGeo 提交 9e73da7](https://github.com/cool-japan/oxigeo/tree/9e73da7a5ae6b2954adf3a6a2824349f8b0d1e79/crates/oxigeo-postgis)。当前 checkout 没有 CodeGraph 或 GitNexus 索引，本方案依据实际源码、仓库内调用点和测试定义。Context7 文档检索包含历史 TODO 与示意接口，对实现状态以固定提交的源码为准。
 
-本次重构覆盖 PostGIS 导入、数据库元数据、GDAL 输入配置及其公开导出。相关格式转换 helper 同步归位，既有 GIS 算法无需为模块整齐而重写。保持单一独立 crate，继续使用已有 `tokio-postgres`、`deadpool-postgres`、`gdal`、`wkb-raster`、`thiserror` 等依赖。
+本次重构覆盖 PostGIS 导入、数据库元数据、GDAL 输入配置及其公开导出。相关格式转换 helper 同步归位，既有 GIS 算法无需为模块整齐而重写。保持单一独立 crate，继续使用已有 `tokio-postgres`、`deadpool-postgres`、`gdal`、`thiserror` 等依赖。
 
 库的边界仍由 [提取与接入说明](EXTRACTION.md) 定义：调用者负责业务身份、资源登记、任务状态、Temporal 和 DAG。允许完整重构不包含许可变更、重新发布或迁移相邻 MapSeek checkout。
 
@@ -40,7 +40,7 @@
 | `sql`、`TableName`、`ColumnName` | `sql`、`TableName`、`ColumnName` | SQL 标识符构造时校验，生成 SQL 时引用 |
 | `PostGisWriter` | `PostGisVectorWriter`、`PostGisRasterWriter` | 明确数据种类，使用一致的 builder 与 `write` |
 | `types`、`PostGisGeometry` | vector/raster 各自的 `schema` 和编码类型 | 将字段类型、空间类型与传输表示分开 |
-| `copy_binary`、`wkb` | vector 的 `copy`、`ewkb`，raster 的 `wkb`，共享文本 COPY 传输 | COPY 协议与空间数据编码各自负责 |
+| `copy_binary`、`wkb` | vector 的 `copy`、`ewkb`，raster 的 `wkb`，共享事务和有背压的字节行通道 | COPY 协议与空间数据编码各自负责 |
 | `error`、`PostGisError` | `PostGisError`、模块级 `Result<T>` | 返回可匹配错误并保留底层 source |
 | `reader`、`query` | 当前只提供具体的数据库元数据查询 | 完整空间查询器在出现明确读取需求后设计 |
 | `transaction` | 私有事务辅助代码和原生 PostgreSQL transaction | 统一提交、回滚及连接清理语义 |
@@ -132,7 +132,7 @@ src/
     │   ├── schema.rs              # VectorSchema、字段映射、PostgresType、几何列
     │   ├── source.rs              # VectorSource、GDAL 单 worker 读取及字段计划
     │   ├── table.rs               # vector 建表、索引及提交前检查计划
-    │   ├── copy.rs                # 精确字段转换及文本 COPY 转义
+    │   ├── copy.rs                # 精确字段转换及 binary COPY 字段编码
     │   ├── ewkb.rs                # EWKB 边界校验与 GDAL WKB 适配
     │   └── metadata.rs            # 精确字段类型、geometry typmod、范围与计数
     └── raster/
@@ -292,7 +292,7 @@ COPY 返回行数须与成功发送的行数一致，延迟 trigger 完成后的
 
 SQL 标识符按数据库允许的字节长度校验，拒绝静默截断；动态数据使用绑定参数。自动生成的索引名要符合长度限制并避免碰撞。`TableName::new(schema, table)` 不拆解字符串中的点，消除表名与限定名称的歧义。这是对参考库 [标识符类型设计](https://github.com/cool-japan/oxigeo/blob/9e73da7a5ae6b2954adf3a6a2824349f8b0d1e79/crates/oxigeo-postgis/src/sql.rs#L24) 的适配。
 
-已采用直接文本 COPY 的单路径实现：每列先按目标契约验证，再进行 PostgreSQL text COPY 转义，直接写入最终类型。NULL、空字符串、字面量 `\\N`、反斜杠、换行、制表符、数组和 EWKB 分别编码。不使用 COPY 的忽略错误模式，不在失败后逐行重试。已通过精确字段、NULL/数组、转义与失败回滚测试；不创建传输表或保留双编码框架。
+当前矢量 writer 使用 `COPY ... FORMAT binary` 直接写入最终表。事务层写入 binary COPY 头尾，矢量编码器写入每行的字段数和各字段的长度及有效负载，NULL 的长度为 `-1`。文本字段使用 UTF-8 字节，空字符串与 NULL 分开编码。数值、数组和几何 EWKB 按字段类型编码。每列先按目标契约校验。COPY 出错后走事务清理路径，错误保留原始原因。
 
 无损校验覆盖源类型→GDAL 读取值→转换→目标类型。超长 varchar/char 在客户端拒绝，不能依赖显式 SQL cast（可能静默截断）；numeric 的精度和 scale（含负 scale）须拒绝舍入，小数转整数拒绝非零小数。精确 decimal 不经过 f64，也不以固定 96 位 decimal 替代 PostgreSQL NUMERIC；已作为 OGR Real 读取的数不能宣称恢复了原始 decimal 精度。日期采用确定格式，timestamp 精度必须精确，无 offset 的 timestamptz 不依赖池连接 TimeZone 猜测。必要数据库设置使用 SET LOCAL。GDAL 字段类型不匹配返回错误，不退化为 NULL。`ReplaceRows` 的最终结构不变，任一转换错误整次回滚。
 
@@ -337,7 +337,9 @@ pub enum TileLayout {
 
 客户端可读取的路径不等于数据库服务器可读取的路径。OutDB 配置必须分别描述读取输入与服务器引用；数据库扩展设置、驱动、网络、权限和凭据由部署环境准备。一次登记成功不证明外部对象会永久存在，且数据库回滚不会回滚对象存储内容。[PostGIS OutDB 说明](https://postgis.net/docs/using_raster_dataman.html#RT_Loading_Rasters)。
 
-初版复用 `wkb-raster` 生成 raster WKB hex，通过文本 COPY 导入。它与 vector 文本 COPY 共用事务和背压，不共享空间编码器。回环发现 0.2.1 对没有 NoData 的波段固定只写一个占位字节；适配层补足目标像元宽度，并验证后续波段偏移与真实数据库读回。将来切换 raster binary COPY，需要单独验证 PostgreSQL raster 二进制输入、所有现有像元类型和 OutDB 语义；不能直接假定 geometry EWKB 或文件 GeoTIFF 字节可用于 raster 列。
+当前栅格编码器直接生成 RFC2 raster WKB 的十六进制表示，每个 tile 作为一行通过 `COPY ... FORMAT text` 导入。没有 NoData 的波段仍按像元宽度写入占位值。矢量和栅格共享事务与背压，各自维护行格式和编码器。
+
+初版使用 `wkb-raster` 0.2.1。历史回环发现它在没有 NoData 时只写一个占位字节，适配层当时补齐了像元宽度。改用 raster binary COPY 前，需要验证 PostgreSQL raster 的二进制输入、现有像元类型和 OutDB 路径。
 
 默认表结构为 `_id BIGINT ... PRIMARY KEY, rast raster NOT NULL`。空间索引使用 `GiST(ST_ConvexHull(rast))`，并在同一事务中 ANALYZE。PostGIS 文档给出了这个 raster 索引方式；convex hull 包含 NoData 像元覆盖范围，不能当作有效像元掩膜。[Raster 建表与索引](https://postgis.net/docs/using_raster_dataman.html)、[ST_ConvexHull](https://postgis.net/docs/RT_ST_ConvexHull.html)。
 

@@ -52,6 +52,7 @@ pub struct BandStatistics {
 }
 /// Fixed histogram bins; the upper boundary is exclusive.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct HistogramOptions {
     minimum: f64,
     maximum: f64,

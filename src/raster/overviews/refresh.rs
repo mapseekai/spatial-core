@@ -4,9 +4,8 @@ use crate::{
     dataset::{Kind, Source},
     gdal_ext::{
         algorithm::{Algorithm, Argument},
-        destination::DatasetDestination,
         execution::{close, supported_version},
-        ffi::{checked_gdal_call, last_null_pointer_err},
+        ffi::{self, checked_gdal_call, last_null_pointer_err},
         progress::ProgressCallbackState,
         query::{self, inspect_error},
         raster::translate::{TranslateOptions, translate},
@@ -171,7 +170,7 @@ fn refresh_band(
         args.extend(["-outsize", &width, &height, "-r", method]);
         let proxy = translate(
             input,
-            DatasetDestination::path("").map_err(inspect_error)?,
+            c"",
             Some(TranslateOptions::new(args).map_err(inspect_error)?),
         )
         .map_err(|e| Error::native(Stage::Execute, e))?;
@@ -226,7 +225,7 @@ fn refresh_band(
     let opts = TranslateOptions::new(args).map_err(inspect_error)?;
     let proxy = translate(
         input,
-        DatasetDestination::path(&vrt).map_err(inspect_error)?,
+        &ffi::path_to_c_string(&vrt).map_err(inspect_error)?,
         Some(opts),
     )
     .map_err(|e| Error::native(Stage::Execute, e))?;

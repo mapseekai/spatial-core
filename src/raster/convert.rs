@@ -7,14 +7,10 @@
 //! Failed operations close owned datasets but may leave partial output files;
 //! in-place changes are not rolled back. Callers manage these outputs.
 
+use crate::gdal_ext::ffi;
 pub use crate::gdal_ext::raster::dem::{DemMode, dem_to_path_with_progress};
-use crate::gdal_ext::{
-    destination::DatasetDestination,
-    raster::{
-        translate::{TranslateOptions, translate_with_progress},
-        warp::{WarpOptions, warp_with_progress},
-    },
-};
+use crate::gdal_ext::raster::translate::{self, TranslateOptions};
+use crate::gdal_ext::raster::warp::{self, WarpOptions};
 use anyhow::Result;
 use gdal::Dataset;
 use std::path::Path;
@@ -38,8 +34,8 @@ where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
     let options = Some(WarpOptions::new(args)?);
-    let dest = DatasetDestination::path(target)?;
-    Ok(warp_with_progress(source, dest, options, progress)?)
+    let path = ffi::path_to_c_string(target)?;
+    Ok(warp::warp_with_progress(source, &path, options, progress)?)
 }
 
 /// Convert a raster with [gdal_translate](https://gdal.org/en/stable/programs/gdal_translate.html) arguments.
@@ -57,8 +53,10 @@ where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
     let options = Some(TranslateOptions::new(args)?);
-    let dest = DatasetDestination::path(target)?;
-    Ok(translate_with_progress(source, dest, options, progress)?)
+    let path = ffi::path_to_c_string(target)?;
+    Ok(translate::translate_with_progress(
+        source, &path, options, progress,
+    )?)
 }
 
 #[cfg(test)]

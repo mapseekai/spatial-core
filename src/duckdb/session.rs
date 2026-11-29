@@ -56,7 +56,7 @@ impl SessionConfig {
 
 /// Explicit S3 credentials. No environment or user credential chain is consulted.
 /// Scopes select credentials; they do not restrict which resources SQL can read.
-#[expect(missing_debug_implementations, reason = "holds raw S3 credentials")]
+/// Debug reports only the URL-style and TLS flags.
 pub struct S3Secret {
     /// S3 URL prefix used to select these credentials.
     pub scope: String,
@@ -76,17 +76,29 @@ pub struct S3Secret {
     pub use_ssl: bool,
 }
 
+impl fmt::Debug for S3Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3Secret")
+            .field("path_style", &self.path_style)
+            .field("use_ssl", &self.use_ssl)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One Authorization header for an HTTP(S) URL prefix. Custom headers are rejected
 /// because the pinned httpfs forwards them on cross-origin redirects.
-#[expect(
-    missing_debug_implementations,
-    reason = "holds a raw Authorization header"
-)]
+/// Debug omits the scope and header.
 pub struct HttpSecret {
     /// HTTP or HTTPS URL prefix used to select these credentials.
     pub scope: String,
     /// The single supported Authorization header and its value.
     pub headers: Vec<(String, String)>,
+}
+
+impl fmt::Debug for HttpSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpSecret").finish_non_exhaustive()
+    }
 }
 
 /// Capabilities of one GDAL driver reported by the Spatial extension.

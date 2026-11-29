@@ -15,20 +15,33 @@ use gdal::{
         geometry_type_has_m, geometry_type_has_z, geometry_type_set_modifier,
     },
 };
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 /// Owned input description; live GDAL handles stay in the blocking reader.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VectorSource {
     path: PathBuf,
     layer: Option<LayerSelector>,
     options: GdalOptions,
     open_options: Vec<String>,
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum LayerSelector {
     Name(String),
     Index(usize),
+}
+
+impl fmt::Debug for VectorSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VectorSource")
+            .field("layer_selected", &self.layer.is_some())
+            .field("options", &self.options)
+            .field("open_option_count", &self.open_options.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl VectorSource {
@@ -146,8 +159,24 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
                 return Err(input("field rename refers to an absent source field"));
             }
         }
-        let mut schema = if let Some(schema) = &options.schema {
-            schema.clone()
+        let (schema, mapping) = if let Some(mut schema) = options.schema {
+            if options.target_srid.is_some() {
+                schema.geometry.srid = srid;
+            }
+            schema.validate()?;
+            let mut mapping = vec![None; schema.columns.len()];
+            for (index, (name, _)) in fields.iter().enumerate() {
+                let target = options.renames.get(name).unwrap_or(name);
+                let position = schema
+                    .columns
+                    .iter()
+                    .position(|c| c.name.as_str() == target)
+                    .ok_or_else(|| input("source attribute is absent from the output schema"))?;
+                if mapping[position].replace(index).is_some() {
+                    return Err(input("source field names collide after mapping"));
+                }
+            }
+            (schema, mapping)
         } else {
             let (kind, dimension) = geometry_schema(normalized)?;
             let columns = fields
@@ -159,24 +188,10 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
-            VectorSchema::new(columns, GeometryColumn::new("geom", kind, dimension, srid)?)?
+            let schema =
+                VectorSchema::new(columns, GeometryColumn::new("geom", kind, dimension, srid)?)?;
+            (schema, (0..fields.len()).map(Some).collect())
         };
-        if options.target_srid.is_some() {
-            schema.geometry.srid = srid;
-        }
-        schema.validate()?;
-        let mut mapping = vec![None; schema.columns.len()];
-        for (index, (name, _)) in fields.iter().enumerate() {
-            let target = options.renames.get(name).unwrap_or(name);
-            let position = schema
-                .columns
-                .iter()
-                .position(|c| c.name.as_str() == target)
-                .ok_or_else(|| input("source attribute is absent from the output schema"))?;
-            if mapping[position].replace(index).is_some() {
-                return Err(input("source field names collide after mapping"));
-            }
-        }
         let field_count = i16::try_from(schema.columns.len() + 1)
             .map_err(|_| input("too many columns for PostgreSQL binary COPY"))?;
         let total = checked_gdal_call(|| layer.try_feature_count())
@@ -399,6 +414,25 @@ fn open_dataset(path: &Path, options: &[String]) -> anyhow::Result<Dataset> {
 mod tests {
     use super::*;
     use crate::{postgis::test_support::points, vector::NativeTranslate};
+
+    #[test]
+    fn vector_source_debug_omits_input_location_and_driver_values() -> anyhow::Result<()> {
+        let source = VectorSource::new("fixture-vector-location")
+            .layer_name("fixture-layer")
+            .open_option("FIXTURE_DRIVER=fixture-driver-value")
+            .gdal_options(GdalOptions::default().set("FIXTURE_OPTION", "fixture-config-value")?);
+        let debug = format!("{source:?} {source:#?}");
+        assert!(debug.contains("VectorSource"));
+        for sensitive in [
+            "fixture-vector-location",
+            "fixture-layer",
+            "fixture-driver-value",
+            "fixture-config-value",
+        ] {
+            assert!(!debug.contains(sensitive));
+        }
+        Ok(())
+    }
 
     #[test]
     fn zip_files_and_archive_roots_open_without_treating_members_as_directories()

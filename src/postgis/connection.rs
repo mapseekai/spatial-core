@@ -86,7 +86,7 @@ impl PostGisClient {
             _ = cancel.cancelled() => {
                 match tokio::time::timeout(CLEANUP_TIMEOUT, (self.cancel)(token)).await {
                     Ok(Ok(())) => Err(PostGisError::Cancelled),
-                    Ok(Err(error)) => Err(PostGisError::Cancelled.with_cleanup(PostGisError::database(WriteStage::Preparing, error))),
+                    Ok(Err(error)) => Err(PostGisError::Cancelled.with_cleanup(PostGisError::CancelDelivery(error))),
                     Err(_) => Err(PostGisError::Cancelled.with_cleanup(PostGisError::CleanupTimeout)),
                 }
             }
