@@ -3,17 +3,20 @@ use super::{
     calculate::{representable, validate_band, validate_type},
     execute::{Job, processing_error},
     options,
+    tiling::{TileLayout, TileWindows},
 };
 use crate::{
     dataset::{Kind, Source},
     gdal_ext::{
         algorithm::{Algorithm, Argument},
         execution::close,
-        query::{check_progress, inspect_error},
+        progress::ProgressCallbackState,
+        query::{check_progress, inspect_error, pulse},
         raster::utility,
     },
     operation::{Control, Error, Report, Result, Stage},
 };
+use gdal::raster::RasterBand;
 use std::{
     ops::{Bound, RangeBounds},
     path::Path,
@@ -27,7 +30,7 @@ pub enum Unmatched {
     Error,
     /// Write output NoData.
     NoData,
-    /// Preserve the stored input value (subject to output conversion).
+    /// Keep the converted value. Reject conversions that change an unmatched pixel’s NoData validity.
     Keep,
     /// Write a constant.
     Value(PixelValue),
@@ -158,6 +161,12 @@ impl Reclassify {
                     }),
                     None => None,
                 };
+                let input_type = source.band_type();
+                // Floating NoData masks can also invalidate nearby, exactly representable values.
+                let check_keep_mask = matches!(self.unmatched, Unmatched::Keep)
+                    && effective_nodata.is_some()
+                    && input_type != self.data_type
+                    && (self.data_type.is_floating() || input_type.is_conversion_lossy(self.data_type));
                 if let Some(sentinel) = effective_nodata {
                     representable(sentinel, self.data_type)?;
                     for value in rules
@@ -232,14 +241,15 @@ impl Reclassify {
                         )
                         .map_err(inspect_error)?,
                     );
-                    temporary
-                        .as_ref()
-                        .expect("temporary raster")
-                        .rasterband(1)
-                        .map_err(inspect_error)?
-                        .set_no_data_value(effective_nodata.map(|value| stored(value, self.data_type)))
+                    let classified = temporary.as_ref().expect("temporary raster");
+                    let mut band = classified.rasterband(1).map_err(inspect_error)?;
+                    band.set_no_data_value(effective_nodata.map(|value| stored(value, self.data_type)))
                         .map_err(inspect_error)?;
-                    prepared.materialize(temporary.as_ref().expect("temporary raster"), progress)
+                    if check_keep_mask {
+                        let source = options::source_band(&prepared.inputs[0], self.band)?;
+                        check_kept_validity(&source, &band, progress)?;
+                    }
+                    prepared.materialize(classified, progress)
                 })();
                 let mut failure = result.err();
                 close(temporary, Stage::CloseSource, &mut failure);
@@ -387,6 +397,38 @@ impl PreparedMapping {
         Ok(entries.join(";"))
     }
 }
+fn check_kept_validity(
+    source: &RasterBand<'_>,
+    classified: &RasterBand<'_>,
+    progress: &mut ProgressCallbackState<'_>,
+) -> Result<()> {
+    // Keep with an inherited sentinel must preserve the selected band's validity mask.
+    let (width, height) = source.size();
+    let windows = TileWindows::new(width, height, TileLayout::default())
+        .map_err(|error| Error::invalid(error.to_string()))?;
+    let count = windows.tile_count();
+    let source = source.open_mask_band().map_err(inspect_error)?;
+    let classified = classified.open_mask_band().map_err(inspect_error)?;
+    for (index, window) in windows.enumerate() {
+        pulse(
+            progress,
+            index as f64 / count as f64,
+            c"checking reclassified NoData",
+        )?;
+        let offset = (window.x_off as isize, window.y_off as isize);
+        let size = (window.width, window.height);
+        let read = |band: &RasterBand<'_>| {
+            band.read_as::<u8>(offset, size, size, None)
+                .map_err(inspect_error)
+        };
+        if read(&source)?.data() != read(&classified)?.data() {
+            return Err(Error::invalid(
+                "output conversion changes the validity mask for inherited NoData",
+            ));
+        }
+    }
+    Ok(())
+}
 fn range_mapping(
     low: f64,
     high: f64,
@@ -499,6 +541,77 @@ mod tests {
             }
         }
         Ok(())
+    }
+    fn check_keep_collision<T: gdal::raster::GdalType + Copy + Into<f64>>(
+        values: [T; 4],
+        data_type: DataType,
+        kept: f64,
+    ) -> anyhow::Result<()> {
+        use super::super::test_support::{fixture, pixels};
+        use crate::operation::{ErrorKind, OutputState};
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("input.tif");
+        let output = dir.path().join("output.tif");
+        fixture(&source, 4, 1, &values)?;
+        let sentinel = values[0].into();
+        let ds = gdal::Dataset::open_ex(
+            &source,
+            gdal::DatasetOptions {
+                open_flags: gdal::GdalOpenFlags::GDAL_OF_UPDATE,
+                ..Default::default()
+            },
+        )?;
+        ds.rasterband(1)?.set_no_data_value(Some(sentinel))?;
+        ds.close()?;
+        let mask = |path: &Path| -> anyhow::Result<Vec<u8>> {
+            let ds = gdal::Dataset::open(path)?;
+            Ok(ds
+                .rasterband(1)?
+                .open_mask_band()?
+                .read_band_as::<u8>()?
+                .data()
+                .to_vec())
+        };
+        let valid = mask(&source)?;
+        assert_eq!(valid, [0, 255, 255, 255]);
+        let classify = || {
+            Reclassify::new(&source, &output)
+                .value(0, 42)
+                .unmatched(Unmatched::Keep)
+                .data_type(data_type)
+        };
+        let error = classify().run().unwrap_err();
+        assert_eq!(
+            (error.kind(), error.output_state()),
+            (ErrorKind::InvalidArgument, OutputState::NotModified)
+        );
+        assert!(!output.exists());
+
+        // The same conversion is safe when the colliding value has its own rule.
+        let _ = classify().value(values[1].into(), 7).run()?;
+        assert_eq!(mask(&output)?, valid);
+        assert_eq!(pixels(&output)?, [sentinel, 7., 42., kept]);
+        Ok(())
+    }
+    #[test]
+    fn keep_detects_float32_rounding_to_inherited_nodata() -> anyhow::Result<()> {
+        check_keep_collision(
+            [16_777_216u32, 16_777_217, 0, 33_554_435],
+            DataType::Float32,
+            33_554_436.,
+        )
+    }
+    #[test]
+    fn keep_detects_float64_mask_collision_without_rounding() -> anyhow::Result<()> {
+        check_keep_collision(
+            [16_777_216u32, 16_777_217, 0, 33_554_435],
+            DataType::Float64,
+            33_554_435.,
+        )
+    }
+    #[test]
+    fn keep_detects_uint8_saturation_to_inherited_nodata() -> anyhow::Result<()> {
+        check_keep_collision([255u16, 256, 0, 4], DataType::UInt8, 4.)
     }
     #[test]
     fn unmatched_policies_and_float32_sentinel_collisions_are_explicit() -> anyhow::Result<()> {
