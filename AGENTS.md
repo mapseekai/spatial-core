@@ -1,10 +1,17 @@
 # spatial-core 开发约定
 
-本项目是独立的 Rust GIS library crate。先读 README.md；边界与迁移见 docs/EXTRACTION.md。
+本项目是独立的 Rust GIS 基础库 crate。开发前先阅读 [README](README.md) 及对应模块文档：[GDAL](docs/GDAL.md)、[PostGIS](docs/POSTGIS.md)、[DuckDB](docs/DUCKDB.md)。
 
-- 库只提供 GIS 数据读取、计算、转换及 PostGIS 写入能力。算子目录、HTTP/Temporal、业务身份、任务状态和 DAG 不属于本库。
-- 普通重构保留现有公共 API 与数据语义。PostGIS 的已授权破坏性迁移见 docs/POSTGIS_REFACTOR.md；当前入口为 postgis 的两类 writer，使用显式 GDAL 配置，不读取 CWD 下的 TOML。
-- Rust 文件使用 snake_case。私有测试放在对应源码内；独立测试镜像 src 路径，同一源码最多一份独立测试文件。
-- 修改后运行 bash scripts/ci/check.sh；数据库变更还需专用 PostGIS 测试库，见 docs/TESTING.md。缺失环境、忽略项和未执行项不能计为通过。
-- 保留 LICENSE 和第三方归属声明。GitHub 公开可见不等于开源许可；修改远端归属、再次发布、改许可及 crates.io 发布仍需明确授权。
-- 不通过用户级 Cargo 配置、相邻 MapSeek 源码或预存构建产物掩盖独立构建问题。
+## 职责边界
+
+- 本库仅提供 GIS 数据读取、格式转换、栅格/矢量处理与分析、元数据查询、PostGIS 事务写入与可选 DuckDB 矢量分析。
+- 算子注册表、HTTP/RPC 接口、Temporal、租户鉴权、任务状态与 DAG 编排不属于本库。
+
+## 代码与测试规范
+
+- Rust 文件统一使用 `snake_case`。
+- 私有单元测试放在对应源码的 `#[cfg(test)] mod tests` 中；独立集成测试须镜像 `src/` 路径，同一源码文件最多对应一份独立测试文件。
+- GDAL 配置必须显式传入或通过配置 API 初始化，禁止隐式读取当前工作目录下的 TOML。
+- 修改后运行 `bash scripts/ci/check.sh`；PostGIS 变更须在专用可丢弃数据库运行 `bash scripts/ci/test-postgis.sh`；DuckDB 变更须运行 `bash scripts/ci/test-duckdb.sh`（详见 [测试指南](docs/TESTING.md)）。缺失环境、被 ignore 的测试和未执行项不得计为通过。
+- 保留根目录 `LICENSE` 和 [第三方归属声明](docs/third-party-notices.md)。未经明确授权不得修改 `publish = false`、仓库归属或变更许可。
+- 不依赖用户级 Cargo 配置或预存构建产物掩盖独立构建问题。

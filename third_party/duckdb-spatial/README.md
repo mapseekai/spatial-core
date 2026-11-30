@@ -61,8 +61,8 @@ at load time. It never enables unsigned extensions. See
 The native regression tests live with their Rust owners in `src/duckdb/` and run
 through [test-duckdb.sh](../../scripts/ci/test-duckdb.sh). They generate fixtures
 for corrupt FGB/GPKG/Shapefile, VRT SQL failures, empty layers, open options,
-remote reads and signature tampering. See [validation](../../docs/DUCKDB_VALIDATION.md)
-for executed platforms and limitations. Drivers can still accept malformed data
+remote reads and signature tampering. See [testing instructions](../../docs/TESTING.md)
+for platform requirements and test coverage. Drivers can still accept malformed data
 without reporting an error; this patch is not a complete format validator.
 
 The patch is derived from DuckDB Spatial, copyright 2018–2025 DuckDB Foundation,
