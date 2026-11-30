@@ -1,3 +1,5 @@
+//! Regression tests for GDAL configuration validation and process-wide updates.
+
 use gdal::config;
 use spatial_core::config::gdal::{self as gdal_config, ConfigError, GdalOptions};
 use spatial_core::control::{ErrorCategory, SpatialError};

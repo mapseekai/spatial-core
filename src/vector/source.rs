@@ -49,7 +49,8 @@ impl LayerSource {
             bounds: None,
         }
     }
-    /// Select a layer by its exact name.
+    /// Select a layer by name using the GDAL driver's lookup rules.
+    /// Case sensitivity depends on the driver.
     pub fn layer(mut self, name: impl Into<String>) -> Self {
         self.layer = Some(name.into());
         self

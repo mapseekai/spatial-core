@@ -235,6 +235,17 @@ pub(crate) fn push_field(
     }
 }
 
+fn fraction_exceeds_timestamp_precision(text: &str, precision: u8) -> bool {
+    // Chrono discards fractional digits beyond nanoseconds.
+    text.split_once('.').is_some_and(|(_, fraction)| {
+        fraction
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .skip(usize::from(precision))
+            .any(|digit| digit != b'0')
+    })
+}
+
 fn push_str_field(
     row: &mut Vec<u8>,
     text: &str,
@@ -287,7 +298,7 @@ fn push_str_field(
             let value =
                 NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").map_err(|_| fail())?;
             if value.nanosecond() >= 1_000_000_000
-                || value.nanosecond() % 10u32.pow(9 - u32::from(*precision)) != 0
+                || fraction_exceeds_timestamp_precision(text, *precision)
             {
                 return Err(fail());
             }
@@ -299,7 +310,7 @@ fn push_str_field(
         PostgresType::TimestampTz(precision) => {
             let value = DateTime::parse_from_rfc3339(text).map_err(|_| fail())?;
             if value.nanosecond() >= 1_000_000_000
-                || value.nanosecond() % 10u32.pow(9 - u32::from(*precision)) != 0
+                || fraction_exceeds_timestamp_precision(text, *precision)
             {
                 return Err(fail());
             }

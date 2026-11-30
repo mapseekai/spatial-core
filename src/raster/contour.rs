@@ -103,10 +103,17 @@ impl Contour {
         self
     }
     /// Execute and check explicit closure.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for invalid elevation intervals or NoData settings, unsupported
+    /// masks or output fields, cancellation, or a GDAL read, processing or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         options::band(self.band)?;
         validate_layer(&self.layer, &self.field, &self.layer_options)?;

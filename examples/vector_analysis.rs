@@ -1,3 +1,5 @@
+//! Inspect vectors and run geometry and coverage analysis.
+
 use gdal::vector::{
     Feature, FieldDefn, Geometry, LayerAccess, LayerOptions, OGRFieldType, OGRwkbGeometryType,
 };
@@ -50,7 +52,17 @@ fn main() -> anyhow::Result<()> {
         .feature_count(vector::ScanMode::Exact)
         .extent(vector::ScanMode::Exact)
         .run()?;
-    let layer = layer.unwrap_or_else(|| schema.value().layers[0].name.as_str());
+    let layer = layer
+        .or_else(|| {
+            schema
+                .value()
+                .layers
+                .first()
+                .map(|layer| layer.name.as_str())
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("{} contains no vector layers to analyze", input.display())
+        })?;
     let source = LayerSource::new(&input).layer(layer);
     let check = CheckGeometry::new(source.clone()).sample_limit(10).run()?;
     println!(

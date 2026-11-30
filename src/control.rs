@@ -30,6 +30,10 @@ pub enum ErrorCategory {
 }
 
 /// Unified classification interface implemented by domain error types across this crate.
+///
+/// Use the category for common handling such as cancellation. Domain errors
+/// carry additional operation context and expose causes where available through
+/// [`std::error::Error::source`].
 pub trait SpatialError: std::error::Error + Send + Sync {
     /// Coarse machine-readable failure category derived from the primary error.
     fn category(&self) -> ErrorCategory;
@@ -50,6 +54,7 @@ pub trait SpatialError: std::error::Error + Send + Sync {
     }
 }
 
+/// A shared token for requesting cooperative cancellation.
 #[derive(Debug, Clone, Default)]
 pub struct Cancellation(Arc<CancellationState>);
 
@@ -59,6 +64,7 @@ struct CancellationState {
     changed: tokio::sync::Notify,
 }
 
+/// The operation observed a cooperative cancellation request.
 #[derive(Debug, thiserror::Error)]
 #[error("processing cancelled")]
 pub struct Cancelled;
@@ -69,6 +75,7 @@ impl SpatialError for Cancelled {
     }
 }
 
+/// An input or option failed validation before use.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid processing input: {0}")]
 pub struct InvalidInput(pub String);
@@ -80,15 +87,18 @@ impl SpatialError for InvalidInput {
 }
 
 impl Cancellation {
+    /// Request cancellation and notify all current waiters.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Release);
         self.0.changed.notify_waiters();
     }
 
+    /// Return whether cancellation has been requested.
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Acquire)
     }
 
+    /// Wait for cancellation, returning immediately if already requested.
     pub async fn cancelled(&self) {
         let notified = self.0.changed.notified();
         tokio::pin!(notified);
@@ -98,6 +108,10 @@ impl Cancellation {
         }
     }
 
+    /// Check for a cancellation request.
+    ///
+    /// # Errors
+    /// Returns [`Cancelled`] when the token has been cancelled.
     pub fn check(&self) -> Result<(), Cancelled> {
         if self.is_cancelled() {
             return Err(Cancelled);

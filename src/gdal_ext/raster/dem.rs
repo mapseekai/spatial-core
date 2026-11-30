@@ -10,6 +10,11 @@ use super::utility::DemOptions;
 
 pub use crate::raster::dem::DemMode;
 
+/// Run a native DEM operation on a borrowed dataset and return the owned output.
+///
+/// # Errors
+/// Returns GDAL errors for invalid arguments, output paths or processing failures,
+/// including cancellation or a panic observed by the progress callback bridge.
 pub fn dem_to_path_with_progress<F>(
     source: &Dataset,
     target: &Path,

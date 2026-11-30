@@ -1,3 +1,5 @@
+//! Regression tests for credential redaction in DuckDB session configuration.
+
 use spatial_core::duckdb::{HttpSecret, S3Secret};
 
 #[test]

@@ -67,8 +67,13 @@ mod ffi {
         pub(super) fn GDALAlgorithmFinalize(algorithm: *mut c_void) -> bool;
     }
 }
-// Compatibility builds keep the public builders, but cannot read native argument values.
-#[cfg_attr(not(gdal_3_12), allow(dead_code))]
+#[cfg_attr(
+    not(gdal_3_12),
+    expect(
+        dead_code,
+        reason = "older GDAL builds cannot read native argument values"
+    )
+)]
 pub(crate) enum Argument<'a> {
     String(&'a str),
     Strings(&'a [String]),

@@ -63,10 +63,17 @@ impl FillNodata {
         self
     }
     /// Copy, process and close the output; never edits the source.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for invalid interpolation options, a pixel type or mask the
+    /// algorithm cannot preserve, cancellation, or a GDAL read, copy or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         options::band(self.band)?;
         options::positive(self.distance, "search distance")?;

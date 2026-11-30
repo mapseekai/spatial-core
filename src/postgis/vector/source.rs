@@ -104,6 +104,14 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
         if source.layer.is_none() && dataset.layer_count() != 1 {
             return Err(input("a multi-layer source requires an explicit layer"));
         }
+        let has_multiple_geometries =
+            checked_gdal_call(|| layer.defn().geom_fields().nth(1).is_some())
+                .map_err(|e| PostGisError::source(0, e))?;
+        if has_multiple_geometries {
+            return Err(PostGisError::Unsupported(
+                "source layer has multiple geometry fields. Project the desired geometry field before writing".into(),
+            ));
+        }
         let mut source_crs = layer
             .spatial_ref()
             .ok_or_else(|| input("source has no usable CRS"))?;

@@ -54,11 +54,18 @@ impl NativeTranslate {
     }
 
     /// Execute synchronously; success includes explicit dataset closure.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
 
     /// Execute with borrowed progress and cancellation control.
+    ///
+    /// # Errors
+    /// Returns an error for invalid native options or dataset paths, cancellation,
+    /// or a GDAL opening, conversion or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         execute(
             self.source,

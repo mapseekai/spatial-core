@@ -135,10 +135,17 @@ impl Warp {
         self
     }
     /// Execute synchronously and check dataset closure.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for conflicting grid or cutline options, invalid inputs or paths,
+    /// cancellation, or a GDAL opening, warp or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         if self.resolution.is_some() && self.size.is_some() {
             return Err(Error::invalid("resolution and size are mutually exclusive"));

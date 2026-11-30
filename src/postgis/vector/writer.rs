@@ -3,7 +3,7 @@ use crate::postgis::{
     EmptyInputPolicy, PostGisClient, Result, TableName, WriteControl, WriteLimits, WriteMode,
     options::TargetOptions, transaction,
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 /// Reusable vector options. Defaults preserve source CRS/names and create a new table.
 #[derive(Debug, Clone)]
@@ -104,6 +104,14 @@ pub struct PostGisVectorWriter<'a> {
     options: VectorWriteOptions,
 }
 
+impl fmt::Debug for PostGisVectorWriter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostGisVectorWriter")
+            .field("mode", &self.options.target.mode)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> PostGisVectorWriter<'a> {
     /// Configure a write with safe Create defaults.
     pub fn new(db: &'a PostGisClient, table: TableName) -> Self {
@@ -134,6 +142,8 @@ impl<'a> PostGisVectorWriter<'a> {
         self
     }
     /// Import one source; all postprocessing precedes COMMIT.
+    ///
+    /// Project a source layer with multiple geometry fields to one geometry field first.
     ///
     /// # Errors
     /// Returns typed validation/reader/database failures. Cancel then await to
@@ -187,6 +197,70 @@ mod tests {
             read_metadata,
         },
     };
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS test database"]
+    async fn multiple_geometry_fields_require_projection_before_writing() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(
+            directory.path().join("points.csv"),
+            "x1,y1,x2,y2,label\n1,2,3,4,sample\n",
+        )?;
+        let first = r#"<GeometryField name="first" encoding="PointFromColumns" x="x1" y="y1"><GeometryType>wkbPoint</GeometryType><SRS>EPSG:4326</SRS></GeometryField>"#;
+        let second = r#"<GeometryField name="second" encoding="PointFromColumns" x="x2" y="y2"><GeometryType>wkbPoint</GeometryType><SRS>EPSG:4326</SRS></GeometryField>"#;
+        let write_vrt = |filename, fields: &str| -> std::io::Result<_> {
+            let path = directory.path().join(filename);
+            std::fs::write(
+                &path,
+                format!(
+                    r#"<OGRVRTDataSource><OGRVRTLayer name="points">
+<SrcDataSource relativeToVRT="1">points.csv</SrcDataSource>
+<Field name="label" type="String"/>
+{fields}
+</OGRVRTLayer></OGRVRTDataSource>"#
+                ),
+            )?;
+            Ok(path)
+        };
+        let projected = write_vrt("projected.vrt", second)?;
+        let multiple = write_vrt("multiple.vrt", &format!("{first}\n{second}"))?;
+
+        let db = TestDb::new().await?;
+        let result = async {
+            let control = WriteControl::default();
+            let report = db
+                .vector("points")?
+                .write(VectorSource::new(projected), &control)
+                .await?;
+            assert_eq!(report.feature_count, 1);
+            let sql = format!(
+                "SELECT tableoid::text, ST_AsText(geom), label FROM {}",
+                db.table("points")?.sql()
+            );
+            let before = db.pool.get().await?.query_one(&sql, &[]).await?;
+            assert_eq!(before.get::<_, &str>(1), "POINT(3 4)");
+            assert_eq!(before.get::<_, &str>(2), "sample");
+
+            let error = db
+                .vector("points")?
+                .mode(WriteMode::ReplaceTable)
+                .write(VectorSource::new(multiple), &control)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.primary(), PostGisError::Unsupported(_)),
+                "{error:?}"
+            );
+            let after = db.pool.get().await?.query_one(&sql, &[]).await?;
+            assert_eq!(after.get::<_, &str>(0), before.get::<_, &str>(0));
+            assert_eq!(after.get::<_, &str>(1), "POINT(3 4)");
+            assert_eq!(after.get::<_, &str>(2), "sample");
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        db.cleanup().await?;
+        result
+    }
 
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
@@ -440,6 +514,77 @@ mod tests {
             assert_eq!(db.pool.get().await?.query_one(&format!("SELECT count(*) FROM {}.values", db.schema), &[]).await?.get::<_, i64>(0), 3);
             Ok::<_, anyhow::Error>(())
         }.await;
+        db.cleanup().await?;
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS test database"]
+    async fn timestamp_excess_digits_must_be_zero_even_beyond_nanoseconds() -> anyhow::Result<()> {
+        let schema = VectorSchema::new(
+            vec![
+                ColumnSchema::new("local_time", PostgresType::Timestamp(6))?,
+                ColumnSchema::new("offset_time", PostgresType::TimestampTz(6))?,
+            ],
+            GeometryColumn::new("geom", GeometryKind::Point, CoordinateDimension::Xy, 4326)?,
+        )?;
+        let fixture = |local_time: &str, offset_time: &str| {
+            json_file(&format!(
+                r#"{{"type":"Feature","properties":{{"local_time":"{local_time}","offset_time":"{offset_time}"}},"geometry":{{"type":"Point","coordinates":[1,2]}}}}"#
+            ))
+        };
+        let local = "2026-01-02T12:00:00.123456000000";
+        let offset = "2026-01-02T12:00:00.123456000000+08:00";
+        let valid = fixture(local, offset)?;
+        let db = TestDb::new().await?;
+        let result = async {
+            let name = "timestamps";
+            let control = WriteControl::default();
+            let source =
+                |path: &std::path::Path| VectorSource::new(path).open_option("DATE_AS_STRING=YES");
+            db.vector(name)?
+                .schema(schema.clone())
+                .write(source(valid.path()), &control)
+                .await?;
+            let sql = format!(
+                "SELECT local_time, offset_time FROM {}",
+                db.table(name)?.sql()
+            );
+            let read_back = async || -> anyhow::Result<()> {
+                let row = db.pool.get().await?.query_one(&sql, &[]).await?;
+                assert_eq!(
+                    row.get::<_, chrono::NaiveDateTime>(0).to_string(),
+                    "2026-01-02 12:00:00.123456"
+                );
+                assert_eq!(
+                    row.get::<_, chrono::DateTime<chrono::Utc>>(1).to_rfc3339(),
+                    "2026-01-02T04:00:00.123456+00:00"
+                );
+                Ok(())
+            };
+            read_back().await?;
+
+            for (local, offset) in [
+                ("2026-01-02T13:00:00.1234560001", offset),
+                (local, "2026-01-02T14:00:00.1234560001+08:00"),
+            ] {
+                let invalid = fixture(local, offset)?;
+                let error = db
+                    .vector(name)?
+                    .mode(WriteMode::ReplaceRows)
+                    .schema(schema.clone())
+                    .write(source(invalid.path()), &control)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(error.primary(), PostGisError::InvalidInput(_)),
+                    "{error:?}"
+                );
+                read_back().await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
         db.cleanup().await?;
         result
     }

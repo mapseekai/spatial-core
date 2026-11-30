@@ -35,6 +35,20 @@ impl ColumnName {
     }
 }
 
+impl TryFrom<&str> for ColumnName {
+    type Error = PostGisError;
+
+    fn try_from(value: &str) -> Result<Self> {
+        Self::new(value)
+    }
+}
+
+impl AsRef<str> for ColumnName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 /// Schema and table are distinct validated identifiers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TableName {
@@ -81,6 +95,14 @@ impl TableName {
     }
 }
 
+impl TryFrom<(&str, &str)> for TableName {
+    type Error = PostGisError;
+
+    fn try_from((schema, table): (&str, &str)) -> Result<Self> {
+        Self::new(schema, table)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +119,25 @@ mod tests {
             TableName::new("A", "b")?.lock_key(),
             TableName::new("a", "b")?.lock_key()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn standard_conversions_validate_the_original_components() -> Result<()> {
+        let name = ColumnName::try_from("A.中\"")?;
+        assert_eq!(name.as_ref(), "A.中\"");
+        assert_eq!(
+            ColumnName::try_from("中".repeat(21).as_str())?
+                .as_str()
+                .len(),
+            63
+        );
+        assert!(ColumnName::try_from("中".repeat(22).as_str()).is_err());
+        assert!(ColumnName::try_from("a\0b").is_err());
+        let table = TableName::try_from(("a.b", "X.\"中"))?;
+        assert_eq!((table.schema(), table.table()), ("a.b", "X.\"中"));
+        assert_eq!(table.sql(), "\"a.b\".\"X.\"\"中\"");
+        assert!(TableName::try_from(("", "table")).is_err());
         Ok(())
     }
 }

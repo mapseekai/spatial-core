@@ -140,10 +140,17 @@ impl CheckGeometry {
         self
     }
     /// Scan synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Outcome<GeometryCheck>> {
         self.run_with(&mut Control::default())
     }
     /// Scan with borrowed progress/cancellation; interruption is an error.
+    ///
+    /// # Errors
+    /// Returns an error for invalid sample limits, unsupported native geometry checks,
+    /// cancellation, or a failure reading or writing the requested data.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Outcome<GeometryCheck>> {
         if self.limit > 1_000_000 {
             return Err(Error::invalid("sample limit exceeds 1000000"));
@@ -295,6 +302,49 @@ pub(super) fn write_issue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_checks_reject_nested_curves_and_accept_linear_collections() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("collections.gpkg");
+        let mut dataset =
+            gdal::DriverManager::get_driver_by_name("GPKG")?.create_vector_only(&path)?;
+        for (name, wkt) in [
+            (
+                "linear",
+                "GEOMETRYCOLLECTION (GEOMETRYCOLLECTION (LINESTRING (0 0,1 1,2 0)))",
+            ),
+            (
+                "curved",
+                "GEOMETRYCOLLECTION (GEOMETRYCOLLECTION (CIRCULARSTRING (0 0,1 1,2 0)))",
+            ),
+        ] {
+            let layer = dataset.create_layer(LayerOptions {
+                name,
+                ty: OGRwkbGeometryType::wkbGeometryCollection,
+                ..Default::default()
+            })?;
+            let mut feature = gdal::vector::Feature::new(layer.defn())?;
+            feature.set_geometry(gdal::vector::Geometry::from_wkt(wkt)?)?;
+            feature.create(&layer)?;
+        }
+        dataset.close()?;
+
+        let source = LayerSource::new(&path);
+        let linear = CheckGeometry::new(source.clone().layer("linear"))
+            .check_simple(true)
+            .run()?;
+        assert_eq!(linear.value().checked, 1);
+        assert!(linear.value().is_valid());
+
+        let error = CheckGeometry::new(source.layer("curved"))
+            .check_simple(true)
+            .run()
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::operation::ErrorKind::Unsupported);
+        Ok(())
+    }
+
     #[test]
     fn empty_policy_and_line_simplicity_are_independent_of_validity() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

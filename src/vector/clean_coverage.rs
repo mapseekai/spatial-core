@@ -48,10 +48,17 @@ impl CleanCoverage {
     coverage::settings_methods!();
     coverage::output_methods!();
     /// Process synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Process with borrowed progress/cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported polygon input or native versions, an exceeded
+    /// coverage limit, cancellation, or processing or output failures.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         coverage::run(
             self.settings,

@@ -1,3 +1,5 @@
+//! Print raster or vector metadata for a local dataset.
+
 use spatial_core::{
     raster::{self, HistogramOptions, SampleLocation, StatisticsMode},
     vector,

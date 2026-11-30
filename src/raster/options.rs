@@ -1,5 +1,6 @@
 use crate::operation::{Error, Result};
 
+/// Native GDAL pixel type used by builders and band metadata.
 pub use gdal::raster::GdalDataType as DataType;
 
 /// Interpolation or aggregation used by GDAL raster utilities.

@@ -1,4 +1,5 @@
 use crate::control::Cancellation;
+use std::fmt;
 
 /// Stage of one write. Only Completed means the commit was confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,15 @@ impl WriteProgress {
 pub struct WriteControl<'a> {
     pub(crate) cancel: Cancellation,
     callback: Option<&'a (dyn Fn(WriteProgress) + Send + Sync)>,
+}
+
+impl fmt::Debug for WriteControl<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriteControl")
+            .field("cancelled", &self.cancel.is_cancelled())
+            .field("has_callback", &self.callback.is_some())
+            .finish()
+    }
 }
 
 impl<'a> WriteControl<'a> {

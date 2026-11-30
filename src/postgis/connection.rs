@@ -2,7 +2,7 @@ use super::{PostGisError, Result, WriteStage, sql::quote};
 use crate::control::Cancellation;
 use deadpool_postgres::{Object, Pool};
 use futures::future::BoxFuture;
-use std::{future::Future, sync::Arc};
+use std::{fmt, future::Future, sync::Arc};
 use tokio_postgres::{
     CancelToken, Socket,
     tls::{MakeTlsConnect, TlsConnect},
@@ -39,6 +39,14 @@ type Canceller = dyn Fn(CancelToken) -> BoxFuture<'static, std::result::Result<(
 pub struct PostGisClient {
     pub(crate) pool: Pool,
     cancel: Arc<Canceller>,
+}
+
+impl fmt::Debug for PostGisClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostGisClient")
+            .field("pool_status", &self.pool.status())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PostGisClient {
@@ -211,13 +219,41 @@ impl Capabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::SridDefinition;
+    use super::{PostGisClient, SridDefinition};
     use crate::postgis::{
         ColumnName, WriteControl,
         raster::{PostGisRasterWriter, RasterSource},
         test_support::{TestDb, points, raster_file},
         vector::{VectorSource, read_metadata},
     };
+
+    #[test]
+    fn writer_and_client_debug_only_include_safe_summaries() -> anyhow::Result<()> {
+        use crate::postgis::{
+            TableName,
+            raster::{RasterStorage, RasterWriteOptions},
+            vector::PostGisVectorWriter,
+        };
+        use deadpool_postgres::{Manager, Pool};
+        use tokio_postgres::NoTls;
+
+        let mut config = tokio_postgres::Config::new();
+        config.password("hidden-postgis-password");
+        let pool = Pool::builder(Manager::new(config, NoTls)).build()?;
+        let client = PostGisClient::from_pool(pool, NoTls);
+        let table = TableName::new("test", "hidden-table")?;
+        let control = WriteControl::default().on_progress(&|_| {});
+        let raster = PostGisRasterWriter::new(&client, table.clone()).options(
+            RasterWriteOptions::default().storage(RasterStorage::OutDb {
+                server_path: "/hidden-raster-path.tif".into(),
+            }),
+        );
+        let vector = PostGisVectorWriter::new(&client, table);
+        let summary = format!("{client:?} {control:?} {raster:?} {vector:?}");
+        assert!(summary.contains("has_callback: true"));
+        assert!(!summary.contains("hidden-"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn worker_srid_validation_preserves_definition_checks_and_errors() -> anyhow::Result<()> {

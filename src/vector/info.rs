@@ -1,4 +1,4 @@
-pub use crate::operation::ScanMode;
+use crate::operation::ScanMode;
 use crate::{
     config::gdal::GdalOptions,
     dataset::{Kind, Source},
@@ -122,10 +122,17 @@ impl Info {
         self
     }
     /// Execute synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Outcome<VectorInfo>> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed control.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid layer, projection or metadata request,
+    /// cancellation, or a GDAL opening, inspection or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Outcome<VectorInfo>> {
         if self.domains.iter().any(|d| d.contains('\0')) {
             return Err(Error::invalid("metadata domain contains NUL"));
@@ -156,17 +163,20 @@ impl Info {
                     let fields = defn
                         .fields()
                         .enumerate()
-                        .map(|(index, field)| FieldInfo {
-                            name: field.name(),
-                            field_type: field.field_type(),
-                            field_subtype: super::execute::field_subtype(defn, index),
-                            width: field.width(),
-                            precision: field.precision(),
-                            nullable: field.is_nullable(),
-                            unique: field.is_unique(),
-                            default_value: field.default_value(),
+                        .map(|(index, field)| {
+                            let field_subtype = super::execute::field_subtype(defn, index)?;
+                            Ok(FieldInfo {
+                                name: field.name(),
+                                field_type: field.field_type(),
+                                field_subtype,
+                                width: field.width(),
+                                precision: field.precision(),
+                                nullable: field.is_nullable(),
+                                unique: field.is_unique(),
+                                default_value: field.default_value(),
+                            })
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     let geometry_fields = defn
                         .geom_fields()
                         .map(|field| {

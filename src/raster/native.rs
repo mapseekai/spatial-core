@@ -19,10 +19,17 @@ macro_rules! native_methods {
             self
         }
         /// Execute native arguments and explicitly close all datasets.
+        ///
+        /// # Errors
+        /// See [`Self::run_with`] for validation and execution errors.
         pub fn run(self) -> Result<Report> {
             self.run_with(&mut Control::default())
         }
         /// Execute with borrowed progress and cancellation control.
+        ///
+        /// # Errors
+        /// Returns an error for invalid arguments or paths, rejected input or output options,
+        /// cancellation, or a GDAL opening, utility or close failure.
         pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
             validate_native_args(&self.args)?;
             self.job
@@ -184,10 +191,17 @@ impl NativeDem {
         self
     }
     /// Execute synchronously with checked dataset closure.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Execute with borrowed progress and cancellation control.
+    ///
+    /// # Errors
+    /// Returns an error for invalid DEM arguments or paths, cancellation, or a GDAL
+    /// opening, utility or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         validate_native_args(&self.args)?;
         if (self.mode == DemMode::ColorRelief) != self.colors.is_some() {

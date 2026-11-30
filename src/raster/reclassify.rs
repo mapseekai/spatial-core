@@ -133,10 +133,17 @@ impl Reclassify {
     }
     options::common!();
     /// Run synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Run with borrowed progress and cancellation.
+    ///
+    /// # Errors
+    /// Returns an error for invalid classification rules or output values, unsupported
+    /// source types or masks, cancellation, or a GDAL processing or close failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         options::band(self.band)?;
         validate_type(self.data_type)?;
@@ -308,7 +315,18 @@ impl Reclassify {
             });
         }
         let mut sorted: Vec<_> = intervals.iter().collect();
-        sorted.sort_by(|a, b| a.low.total_cmp(&b.low));
+        let compare_endpoints = |a: f64, b: f64| {
+            if a == b {
+                std::cmp::Ordering::Equal
+            } else {
+                a.total_cmp(&b)
+            }
+        };
+        sorted.sort_by(|a, b| {
+            compare_endpoints(a.low, b.low)
+                .then_with(|| b.low_closed.cmp(&a.low_closed))
+                .then_with(|| compare_endpoints(a.high, b.high))
+        });
         for pair in sorted.windows(2) {
             let (left, right) = (pair[0], pair[1]);
             if left.high > right.low
@@ -491,6 +509,67 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("classification rules overlap"));
         assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn disjoint_rules_are_independent_of_registration_order() -> anyhow::Result<()> {
+        use super::super::test_support::{fixture, pixels};
+
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source.tif");
+        fixture(&source, 6, 1, &[0.0f64, -0.0, 1.0, 2.0, 3.0, 4.0])?;
+        for (case, (point, lower, expected)) in [
+            (1.0, 1.0, [0., 0., 10., 20., 20., 0.]),
+            (-0.0, 0.0, [10., 10., 20., 20., 20., 0.]),
+            (0.0, -0.0, [10., 10., 20., 20., 20., 0.]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for reversed in [false, true] {
+                let output = dir.path().join(format!("output-{case}-{reversed}.tif"));
+                let builder =
+                    Reclassify::new(&source, &output).unmatched(Unmatched::Value(0.into()));
+                let interval = (Bound::Excluded(lower), Bound::Included(3.0));
+                let builder = if reversed {
+                    builder.range(interval, 20).value(point, 10)
+                } else {
+                    builder.value(point, 10).range(interval, 20)
+                };
+                let _ = builder.run()?;
+                assert_eq!(pixels(&output)?, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn closed_rules_at_signed_zero_overlap_in_both_orders() -> anyhow::Result<()> {
+        use crate::operation::{ErrorKind, OutputState};
+
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source.tif");
+        super::super::test_support::fixture(&source, 1, 1, &[0.0f64])?;
+        let output = dir.path().join("output.tif");
+        for reversed in [false, true] {
+            let builder = Reclassify::new(&source, &output);
+            let builder = if reversed {
+                builder.range(-0.0..=3.0, 20).value(0.0, 10)
+            } else {
+                builder.value(0.0, 10).range(-0.0..=3.0, 20)
+            };
+            let error = builder.run().unwrap_err();
+            assert_eq!(
+                (error.kind(), error.stage(), error.output_state()),
+                (
+                    ErrorKind::InvalidArgument,
+                    Stage::Prepare,
+                    OutputState::NotModified
+                )
+            );
+            assert!(!output.exists());
+        }
         Ok(())
     }
 

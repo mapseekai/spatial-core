@@ -2,7 +2,10 @@ use std::{fmt, path::PathBuf};
 
 use ::duckdb::{Config, Connection};
 
-use super::{Error, Result, literal, path_text};
+use super::{
+    Error, Result,
+    sql::{literal, path_text},
+};
 
 unsafe extern "C" {
     fn spatial_core_duckdb_debug_allocator() -> bool;
@@ -11,21 +14,28 @@ unsafe extern "C" {
 /// Explicit native resources and extension locations for one isolated engine.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
+    /// Directory containing the matching Spatial and httpfs extensions.
     pub extension_directory: PathBuf,
     /// Trust this RSA-2048 public key for the patched Spatial repository under
     /// `extension_directory`. None loads the official signed extension on
     /// Release DuckDB hosts; Debug hosts require the patched allocator contract.
     pub spatial_public_key: Option<String>,
+    /// Parent directory for this session's private temporary files.
     pub temp_directory: PathBuf,
     /// DuckDB buffer-manager limit, not a hard process RSS limit.
     pub memory_limit_bytes: u64,
+    /// Maximum size of the DuckDB spill directory, in bytes.
     pub temp_limit_bytes: u64,
+    /// Number of execution threads assigned to the session.
     pub threads: u32,
+    /// HTTP timeout in seconds supplied to httpfs.
     pub http_timeout_seconds: u32,
+    /// Number of HTTP retries configured for httpfs.
     pub http_retries: u32,
 }
 
 impl SessionConfig {
+    /// Create a configuration with the library's memory, spill and HTTP defaults.
     #[must_use]
     pub fn new(
         extension_directory: impl Into<PathBuf>,
@@ -48,14 +58,19 @@ impl SessionConfig {
 /// Scopes select credentials; they do not restrict which resources SQL can read.
 /// Debug reports only the URL-style and TLS flags.
 pub struct S3Secret {
+    /// S3 URL prefix used to select these credentials.
     pub scope: String,
+    /// S3 access key ID.
     pub key_id: String,
+    /// S3 secret access key.
     pub secret: String,
     /// Currently rejected: the pinned httpfs forwards this header on redirects.
     pub session_token: Option<String>,
+    /// Region used to sign S3 requests.
     pub region: String,
     /// Host and optional port, without a URL scheme.
     pub endpoint: Option<String>,
+    /// Use path-style bucket addressing instead of virtual-host addressing.
     pub path_style: bool,
     /// Disable only for an explicitly trusted HTTP endpoint (e.g. a local fixture).
     pub use_ssl: bool,
@@ -74,7 +89,9 @@ impl fmt::Debug for S3Secret {
 /// because the pinned httpfs forwards them on cross-origin redirects.
 /// Debug omits the scope and header.
 pub struct HttpSecret {
+    /// HTTP or HTTPS URL prefix used to select these credentials.
     pub scope: String,
+    /// The single supported Authorization header and its value.
     pub headers: Vec<(String, String)>,
 }
 
@@ -84,20 +101,31 @@ impl fmt::Debug for HttpSecret {
     }
 }
 
+/// Capabilities of one GDAL driver reported by the Spatial extension.
 #[derive(Debug, Clone)]
 pub struct Driver {
+    /// GDAL driver short name.
     pub name: String,
+    /// Whether the driver can open existing datasets.
     pub can_read: bool,
+    /// Whether the driver supports direct dataset creation.
     pub can_create: bool,
+    /// Whether the driver can create a copy of another dataset.
     pub can_copy: bool,
 }
 
+/// Loaded engine and extension versions and the GDAL capabilities they report.
 #[derive(Debug, Clone)]
 pub struct Capabilities {
+    /// Version of the running DuckDB engine.
     pub engine_version: String,
+    /// Version string from the loaded Spatial extension.
     pub spatial_version: String,
+    /// Version string from the loaded httpfs extension.
     pub httpfs_version: String,
+    /// Whether the session verified the patched Spatial GDAL read contract.
     pub gdal_read_supported: bool,
+    /// Drivers reported by the GDAL bundled with Spatial.
     pub drivers: Vec<Driver>,
 }
 
@@ -111,7 +139,21 @@ pub struct Session {
     next_secret: u64,
 }
 
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("gdal_read_supported", &self.gdal_read_supported)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
+    /// Open an in-memory session with isolated scratch space and preinstalled extensions.
+    ///
+    /// # Errors
+    /// Returns an error for invalid resource limits, inaccessible configuration paths,
+    /// failure to load extensions or verify a configured Spatial signature and contract,
+    /// or another DuckDB initialization failure.
     pub fn open(config: SessionConfig) -> Result<Self> {
         if config.threads == 0 || config.memory_limit_bytes == 0 || config.http_timeout_seconds == 0
         {
@@ -213,6 +255,10 @@ impl Session {
         }
     }
 
+    /// Read the engine and extension versions and enumerate available GDAL drivers.
+    ///
+    /// # Errors
+    /// Returns an error if DuckDB cannot report a version or read the driver catalog.
     pub fn capabilities(&mut self) -> Result<Capabilities> {
         let engine_version = self
             .connection
@@ -253,6 +299,10 @@ impl Session {
 
     /// Add a temporary, connection-scoped secret. Native errors are discarded
     /// because CREATE SECRET diagnostics can echo the credential SQL.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid scope or key, an unsupported session token,
+    /// or an engine rejection. Credential setup errors omit native diagnostics.
     pub fn add_s3_secret(&mut self, secret: S3Secret) -> Result<()> {
         if secret.session_token.is_some() {
             return Err(Error::Unsupported(
@@ -290,6 +340,11 @@ impl Session {
         self.create_secret(fields.join(", "))
     }
 
+    /// Register a connection-scoped Authorization header for one URL prefix.
+    ///
+    /// # Errors
+    /// Returns an error for a malformed scope or value, headers other than one
+    /// Authorization header, or an engine rejection.
     pub fn add_http_secret(&mut self, secret: HttpSecret) -> Result<()> {
         if !(secret.scope.starts_with("https://") || secret.scope.starts_with("http://"))
             || secret.headers.is_empty()
@@ -332,6 +387,9 @@ impl Session {
 
     /// Close explicitly to observe temporary-directory cleanup failures.
     /// Dropping a session also cleans up, but cannot report filesystem errors.
+    ///
+    /// # Errors
+    /// Returns an error if closing the connection or removing session scratch space fails.
     pub fn close(self) -> Result<()> {
         let Self {
             connection,
@@ -407,8 +465,49 @@ pub(crate) fn cleanup<T>(result: Result<T>, directory: tempfile::TempDir) -> Res
 }
 
 #[cfg(test)]
+pub(super) fn test_session(directory: &std::path::Path) -> Session {
+    let extensions = std::env::var("SPATIAL_CORE_DUCKDB_EXTENSION_DIR")
+        .expect("provision extensions and set SPATIAL_CORE_DUCKDB_EXTENSION_DIR");
+    let mut config = SessionConfig::new(extensions, directory);
+    config.spatial_public_key = Some(
+        std::fs::read_to_string(
+            std::env::var("SPATIAL_CORE_DUCKDB_SPATIAL_PUBLIC_KEY").expect(
+                "set SPATIAL_CORE_DUCKDB_SPATIAL_PUBLIC_KEY to the trusted public key file",
+            ),
+        )
+        .expect("read public key"),
+    );
+    Session::open(config)
+        .unwrap_or_else(|error| panic!("{error}: {:?}", error.sensitive_diagnostic()))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_omits_sql_parameters_and_scratch_directory() -> anyhow::Result<()> {
+        use crate::duckdb::{Control, Value};
+
+        let mut session = Session {
+            connection: Connection::open_in_memory()?,
+            gdal_read_supported: false,
+            scratch: tempfile::Builder::new()
+                .prefix("hidden-duckdb-directory")
+                .tempdir()?,
+            next_secret: 0,
+        };
+        let control = Control::default().max_rows(2);
+        let session_summary = format!("{session:?}");
+        let query = session.query(
+            "SELECT ? -- hidden-duckdb-sql",
+            [Value::Text("hidden-duckdb-parameter".into())],
+        );
+        let summary = format!("{session_summary} {control:?} {query:?}");
+        assert!(summary.contains("parameter_count: 1"));
+        assert!(!summary.contains("hidden-duckdb-"));
+        Ok(())
+    }
 
     #[test]
     fn credential_scope_preserves_authority_boundaries() {
@@ -440,7 +539,7 @@ mod tests {
     #[ignore = "requires version-matched Spatial/httpfs extensions"]
     fn credentials_do_not_match_another_authority_prefix() {
         let directory = tempfile::tempdir().unwrap();
-        let mut session = super::super::test_session(directory.path());
+        let mut session = test_session(directory.path());
         session
             .add_http_secret(HttpSecret {
                 scope: "http://127.0.0.1:5147".into(),
@@ -521,7 +620,7 @@ mod tests {
     #[ignore = "requires version-matched Spatial/httpfs extensions"]
     fn session_is_explicit_and_cleans_its_own_files() {
         let directory = tempfile::tempdir().unwrap();
-        let mut session = super::super::test_session(directory.path());
+        let mut session = test_session(directory.path());
         let capabilities = session.capabilities().unwrap();
         assert_eq!(capabilities.engine_version, "v2.0.0");
         assert!(capabilities.gdal_read_supported);
@@ -560,7 +659,7 @@ mod tests {
     fn tampered_spatial_signature_is_rejected_and_scratch_is_cleaned() {
         let directory = tempfile::tempdir().unwrap();
         let repository = tempfile::tempdir().unwrap();
-        let session = super::super::test_session(directory.path());
+        let session = test_session(directory.path());
         let platform: String = session
             .connection
             .query_row("PRAGMA platform", [], |row| row.get(0))
@@ -590,9 +689,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let error = Session::open(config)
-            .err()
-            .expect("tampered extension was loaded");
+        let error = Session::open(config).expect_err("tampered extension was loaded");
         assert!(
             error.sensitive_diagnostic().unwrap().contains("signature"),
             "{:?}",
@@ -605,7 +702,7 @@ mod tests {
     #[ignore = "requires version-matched Spatial/httpfs extensions"]
     fn unsafe_credential_headers_are_rejected_before_registration() {
         let directory = tempfile::tempdir().unwrap();
-        let mut session = super::super::test_session(directory.path());
+        let mut session = test_session(directory.path());
         for headers in [
             vec![("X-Token".into(), "fixture".into())],
             vec![

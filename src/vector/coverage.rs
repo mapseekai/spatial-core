@@ -209,7 +209,7 @@ pub(super) fn run(
                 );
                 let selected_ds = selected.as_mut().expect("snapshot");
                 let mut tx = selected_ds.start_transaction().map_err(inspect_error)?;
-                let fields = execute::field_schema(&layer);
+                let fields = execute::field_schema(&layer)?;
                 if layer.defn().geom_fields().count() != 1 {
                     return Err(Error::unsupported(
                         "coverage requires exactly one geometry field",
@@ -266,7 +266,7 @@ pub(super) fn run(
                         ));
                     }
                 }
-                let actual = execute::field_schema(&staged);
+                let actual = execute::field_schema(&staged)?;
                 if actual != fields {
                     return Err(Error::unsupported(
                         "coverage scratch driver changed attribute names/types/subtypes",
@@ -506,7 +506,7 @@ pub(super) fn run(
                             .expect("coverage output")
                             .layer(0)
                             .map_err(inspect_error)?,
-                    );
+                    )?;
                     if actual != fields {
                         return Err(Error::unsupported(
                             "output driver changed attribute names/types/subtypes",

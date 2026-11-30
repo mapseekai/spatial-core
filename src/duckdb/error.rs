@@ -5,25 +5,39 @@ use std::{fmt, io};
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// The source, destination or operation options failed validation.
     InvalidInput(&'static str),
+    /// The data or requested operation falls outside the supported contract.
     Unsupported(&'static str),
+    /// The engine failed during the given stage. Native diagnostics have restricted access.
     Engine {
+        /// The operation step that reported the native failure.
         stage: &'static str,
         /// Intentionally redacted from Display and Debug.
         diagnostic: Diagnostic,
     },
+    /// The operation observed a cooperative cancellation request.
     Cancelled,
+    /// The result exceeded a configured resource limit.
     LimitExceeded(&'static str),
+    /// The Arrow batch consumer returned an error.
     Consumer(Box<dyn std::error::Error + Send + Sync>),
+    /// A filesystem operation failed.
     Io(io::Error),
+    /// The destination was published, but deleting temporary files failed.
     PublishedCleanup(io::Error),
+    /// Output cleanup failed after an operation error.
     Cleanup {
         /// The operation error, if cleanup followed a failed operation.
         primary: Box<Error>,
+        /// The error from removing the temporary output.
         cleanup: io::Error,
     },
+    /// Source registration failed and rollback could not be confirmed.
     Rollback {
+        /// The original registration error.
         primary: Box<Error>,
+        /// The error reported by the rollback attempt.
         rollback: Box<Error>,
     },
 }
@@ -134,6 +148,7 @@ impl SpatialError for Error {
     }
 }
 
+/// Result returned by the optional DuckDB backend.
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[cfg(test)]

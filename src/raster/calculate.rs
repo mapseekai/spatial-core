@@ -5,6 +5,7 @@ use crate::{
         algorithm::{Algorithm, Argument},
         execution::close,
         query::inspect_error,
+        raster::mask_is_all_valid_or_band_nodata,
     },
     operation::{Control, Error, Report, Result, Stage},
 };
@@ -88,10 +89,17 @@ impl Calculate {
     }
     options::common!();
     /// Run synchronously.
+    ///
+    /// # Errors
+    /// See [`Self::run_with`] for validation and execution errors.
     pub fn run(self) -> Result<Report> {
         self.run_with(&mut Control::default())
     }
     /// Run with borrowed cancellation/progress.
+    ///
+    /// # Errors
+    /// Returns an error for invalid expressions or band selections, incompatible source
+    /// grids or masks, an unavailable expression engine, cancellation, or a GDAL failure.
     pub fn run_with(self, control: &mut Control<'_>) -> Result<Report> {
         let mut names = HashSet::new();
         for name in &self.names {
@@ -250,9 +258,7 @@ fn validate_bands(input: &Dataset) -> Result<()> {
 
 pub(super) fn validate_band(band: &gdal::raster::RasterBand<'_>) -> Result<()> {
     validate_type(band.band_type())?;
-    let flags = band.mask_flags().map_err(inspect_error)?;
-    let per_band_nodata = flags.is_nodata() && !flags.is_per_dataset();
-    if !flags.is_all_valid() && !per_band_nodata {
+    if !mask_is_all_valid_or_band_nodata(band).map_err(inspect_error)? {
         return Err(Error::unsupported(
             "normalize shared NoData, independent masks and alpha to per-band NoData before raster algebra",
         ));
