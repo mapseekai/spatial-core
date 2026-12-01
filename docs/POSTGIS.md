@@ -56,7 +56,7 @@
   - 文本转 `numeric` 不经过 `f64`，校验精度与标度；超长字符串在客户端拒绝，不依赖截断 cast。
   - 文本转 `real`/`double precision` 要求精确二进制可表示（如 `0.5` 可通过，`0.1` 或 `9007199254740993` 拒绝，须改用 `NUMERIC`）；原生 OGR Real 保留二进制值。
   - 拒绝直接读取原生 OGR `DateTime`（避免丢失小数秒或猜测时区）；可通过驱动打开选项（如 GeoJSON `DATE_AS_STRING=YES`）保留文本后显式映射 `Timestamp` / `TimestampTz`。
-- **几何与 CRS**：支持 `Point`、`LineString`、`Polygon` 及对应 `Multi`（维度 `XY`/`XYZ`/`XYM`/`XYZM`）；不自动 `makevalid`、降维或跳过失败要素。目标 SRID 须对应数据库中一致的 EPSG 定义，不再局限于 4326/3857；无 authority 的有效源 WKT 支持显式重投影。
+- **几何与 CRS**：支持 `Point`、`LineString`、`Polygon` 及对应 `Multi`（维度 `XY`/`XYZ`/`XYM`/`XYZM`）；不自动 `makevalid`、降维或跳过失败要素。目标 SRID 须对应数据库中一致的 EPSG 定义；无 authority 的有效源 WKT 支持显式重投影。
 - **空输入与 ZIP**：默认 `EmptyInputPolicy::Reject`，显式允许且具备完整 `VectorSchema` 时可写入零行表；全 `EMPTY` 几何的 `extent` 为 `None`。ZIP 路径优先直接打开（支持明确成员 URI），仅在目录形态无法直接打开时回退递归查找唯一 Shapefile。
 
 ## 5. 栅格数据契约

@@ -1,6 +1,6 @@
 # spatial-core 开发约定
 
-本项目是独立的 Rust GIS 基础库 crate。开发前先阅读 [README](README.md) 及对应模块文档：[GDAL](docs/GDAL.md)、[PostGIS](docs/POSTGIS.md)、[DuckDB](docs/DUCKDB.md)。
+本项目是 Rust GIS 基础库 crate。开发前先阅读 [README](README.md) 及对应模块文档：[GDAL](docs/GDAL.md)、[PostGIS](docs/POSTGIS.md)、[DuckDB](docs/DUCKDB.md)。
 
 ## 职责边界
 

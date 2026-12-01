@@ -1,6 +1,6 @@
 # spatial-core
 
-独立 Rust 底层 GIS 能力库，提供 GDAL 栅格与矢量处理分析、可取消的 PostGIS 事务写入、显式 GDAL 配置作用域，以及可选的 DuckDB 矢量分析后端。
+Rust 底层 GIS 库，提供 GDAL 栅格与矢量处理分析、可取消的 PostGIS 事务写入、显式 GDAL 配置作用域，以及可选的 DuckDB 矢量分析后端。
 
 本库不依赖外部服务进程或业务数据库即可编译并运行默认测试；算子注册、HTTP/RPC 接口、租户鉴权、任务调度与 DAG 编排由调用方负责。
 
