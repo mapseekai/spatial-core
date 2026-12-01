@@ -182,14 +182,16 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
             let columns = fields
                 .iter()
                 .map(|(name, kind)| {
-                    ColumnSchema::new(
+                    ColumnSchema::try_new(
                         options.renames.get(name).unwrap_or(name).clone(),
                         field_type(*kind)?,
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let schema =
-                VectorSchema::new(columns, GeometryColumn::new("geom", kind, dimension, srid)?)?;
+            let schema = VectorSchema::try_new(
+                columns,
+                GeometryColumn::try_new("geom", kind, dimension, srid)?,
+            )?;
             (schema, (0..fields.len()).map(Some).collect())
         };
         let field_count = i16::try_from(schema.columns.len() + 1)

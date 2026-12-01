@@ -225,7 +225,7 @@ mod tests {
         let projected = write_vrt("projected.vrt", second)?;
         let multiple = write_vrt("multiple.vrt", &format!("{first}\n{second}"))?;
 
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let control = WriteControl::default();
             let report = db
@@ -267,7 +267,7 @@ mod tests {
     async fn measured_geometry_and_empty_geometry_survive_the_database_roundtrip()
     -> anyhow::Result<()> {
         use gdal::vector::{Feature, Geometry, LayerAccess, LayerOptions};
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let directory = tempfile::tempdir()?;
         let result = async {
             for (name, wkt, kind) in [
@@ -341,7 +341,7 @@ mod tests {
     -> anyhow::Result<()> {
         use gdal::vector::{Feature, Geometry, LayerAccess, LayerOptions, OGRwkbGeometryType};
         let directory = tempfile::tempdir()?;
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             for (name, wkt, kind, expected) in [
                 ("line", "LINESTRING ZM (12 55 9 7, 13 56 10 8)", OGRwkbGeometryType::wkbLineStringZM, "MULTILINESTRING"),
@@ -368,14 +368,14 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn empty_inputs_custom_crs_and_explicit_name_mapping() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let empty = json_file(r#"{"type":"FeatureCollection","features":[]}"#)?;
-            let schema = VectorSchema::new(vec![ColumnSchema::new("Value", PostgresType::BigInt)?], GeometryColumn::new("Geometry", GeometryKind::Point, CoordinateDimension::Xyz, 4326)?)?;
+            let schema = VectorSchema::try_new(vec![ColumnSchema::try_new("Value", PostgresType::BigInt)?], GeometryColumn::try_new("Geometry", GeometryKind::Point, CoordinateDimension::Xyz, 4326)?)?;
             let options = VectorWriteOptions::default().schema(schema).empty_input(EmptyInputPolicy::Allow);
             let report = db.vector("empty")?.options(options).write(VectorSource::new(empty.path()), &WriteControl::default()).await?;
             assert_eq!(report.feature_count,0); assert_eq!(report.extent,None);
-            let metadata = read_metadata(&db.client,&db.table("empty")?,&ColumnName::new("Geometry")?,&WriteControl::default()).await?;
+            let metadata = read_metadata(&db.client,&db.table("empty")?,&ColumnName::try_new("Geometry")?,&WriteControl::default()).await?;
             assert_eq!(metadata.coordinate_dimension,Some(3)); assert_eq!(metadata.feature_count,0); assert_eq!(metadata.extent,None);
             let file = json_file(r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"_id":42,"a":1,"A":2},"geometry":{"type":"Point","coordinates":[12,55]}}]}"#)?;
             assert!(db.vector("named")?.write(VectorSource::new(file.path()),&WriteControl::default()).await.is_err());
@@ -399,7 +399,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn create_replace_rows_identity_metadata_and_reprojection() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let report = db
                 .vector("points")?
@@ -447,7 +447,7 @@ mod tests {
             let metadata = read_metadata(
                 &db.client,
                 &db.table("points")?,
-                &ColumnName::new("geom")?,
+                &ColumnName::try_new("geom")?,
                 &WriteControl::default(),
             )
             .await?;
@@ -471,7 +471,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn exact_types_arrays_escaping_and_conversion_rollback() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let file = json_file(
             r#"{"type":"FeatureCollection","features":[
             {"type":"Feature","properties":{"large":"9007199254740993","decimal":"123456789012345678.123456789012","path":[2,1,3],"text":"\\N\tline\n\\","enabled":"true","time":"2026-01-02T03:04:05.123456+08:00"},"geometry":{"type":"Point","coordinates":[116,39,17]}},
@@ -479,23 +479,23 @@ mod tests {
             {"type":"Feature","properties":{"path":null},"geometry":{"type":"Point","coordinates":[118,41,19]}}
         ]}"#,
         )?;
-        let schema = VectorSchema::new(
+        let schema = VectorSchema::try_new(
             vec![
-                ColumnSchema::new("large", PostgresType::BigInt)?,
-                ColumnSchema::new(
+                ColumnSchema::try_new("large", PostgresType::BigInt)?,
+                ColumnSchema::try_new(
                     "decimal",
                     PostgresType::Decimal {
                         precision: 30,
                         scale: 12,
                     },
                 )?,
-                ColumnSchema::new("path", PostgresType::IntegerArray)?,
-                ColumnSchema::new("text", PostgresType::Text)?,
-                ColumnSchema::new("enabled", PostgresType::Boolean)?,
-                ColumnSchema::new("time", PostgresType::TimestampTz(6))?,
-                ColumnSchema::new("added", PostgresType::Text)?,
+                ColumnSchema::try_new("path", PostgresType::IntegerArray)?,
+                ColumnSchema::try_new("text", PostgresType::Text)?,
+                ColumnSchema::try_new("enabled", PostgresType::Boolean)?,
+                ColumnSchema::try_new("time", PostgresType::TimestampTz(6))?,
+                ColumnSchema::try_new("added", PostgresType::Text)?,
             ],
-            GeometryColumn::new("geom", GeometryKind::Point, CoordinateDimension::Xyz, 4326)?,
+            GeometryColumn::try_new("geom", GeometryKind::Point, CoordinateDimension::Xyz, 4326)?,
         )?;
         let result = async {
             db.vector("values")?.schema(schema.clone()).write(VectorSource::new(file.path()).open_option("DATE_AS_STRING=YES"), &WriteControl::default()).await?;
@@ -521,12 +521,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn timestamp_excess_digits_must_be_zero_even_beyond_nanoseconds() -> anyhow::Result<()> {
-        let schema = VectorSchema::new(
+        let schema = VectorSchema::try_new(
             vec![
-                ColumnSchema::new("local_time", PostgresType::Timestamp(6))?,
-                ColumnSchema::new("offset_time", PostgresType::TimestampTz(6))?,
+                ColumnSchema::try_new("local_time", PostgresType::Timestamp(6))?,
+                ColumnSchema::try_new("offset_time", PostgresType::TimestampTz(6))?,
             ],
-            GeometryColumn::new("geom", GeometryKind::Point, CoordinateDimension::Xy, 4326)?,
+            GeometryColumn::try_new("geom", GeometryKind::Point, CoordinateDimension::Xy, 4326)?,
         )?;
         let fixture = |local_time: &str, offset_time: &str| {
             json_file(&format!(
@@ -536,7 +536,7 @@ mod tests {
         let local = "2026-01-02T12:00:00.123456000000";
         let offset = "2026-01-02T12:00:00.123456000000+08:00";
         let valid = fixture(local, offset)?;
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let name = "timestamps";
             let control = WriteControl::default();
@@ -592,7 +592,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn native_read_failures_and_cancel_preserve_committed_target() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             db.vector("points")?
                 .write(VectorSource::new(points()), &WriteControl::default())
@@ -653,7 +653,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn inherited_partitioned_and_rls_targets_are_never_cleared() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             db.pool.get().await?.batch_execute(&format!("CREATE TABLE {s}.parent (value integer); CREATE TABLE {s}.child () INHERITS ({s}.parent); INSERT INTO {s}.child VALUES (42); CREATE TABLE {s}.partitioned (value integer) PARTITION BY RANGE(value); CREATE TABLE {s}.part PARTITION OF {s}.partitioned FOR VALUES FROM (0) TO (100); INSERT INTO {s}.part VALUES(43); CREATE TABLE {s}.protected(value integer); INSERT INTO {s}.protected VALUES(44); ALTER TABLE {s}.protected ENABLE ROW LEVEL SECURITY;", s=db.schema)).await?;
             for name in ["parent", "child", "partitioned", "part", "protected"] {
@@ -673,13 +673,13 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn lossy_text_float_conversion_rolls_back_existing_rows() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             for (name, kind, invalid) in [
                 ("double_values", PostgresType::DoublePrecision, ["9007199254740993", "1.0000000000000001"]),
                 ("real_values", PostgresType::Real, ["16777217", "1.00000001"]),
             ] {
-                let schema = VectorSchema::new(vec![ColumnSchema::new("value", kind)?], GeometryColumn::new("geom", GeometryKind::Point, CoordinateDimension::Xy, 4326)?)?;
+                let schema = VectorSchema::try_new(vec![ColumnSchema::try_new("value", kind)?], GeometryColumn::try_new("geom", GeometryKind::Point, CoordinateDimension::Xy, 4326)?)?;
                 let valid = json_file(r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"value":"0.5"},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#)?;
                 db.vector(name)?.schema(schema.clone()).write(VectorSource::new(valid.path()), &WriteControl::default()).await?;
                 for value in invalid {

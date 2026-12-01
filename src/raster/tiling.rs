@@ -102,7 +102,7 @@ impl TileWindows {
     /// Plan windows without allocating a vector of tiles.
     /// # Errors
     /// Rejects invalid dimensions/overlap and tile-count overflow.
-    pub fn new(width: usize, height: usize, layout: TileLayout) -> Result<Self, InvalidInput> {
+    pub fn try_new(width: usize, height: usize, layout: TileLayout) -> Result<Self, InvalidInput> {
         layout.validate()?;
         if width == 0 || height == 0 || width > isize::MAX as usize || height > isize::MAX as usize
         {
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     #[test]
     fn rectangular_edges_overlap_and_large_lazy_layouts() -> anyhow::Result<()> {
-        let windows = TileWindows::new(7, 5, TileLayout::tiled(4, 3)?.with_overlap(1)?)?;
+        let windows = TileWindows::try_new(7, 5, TileLayout::tiled(4, 3)?.with_overlap(1)?)?;
         assert_eq!(windows.tile_count(), 9);
         let windows: Vec<_> = windows.collect();
         assert_eq!(windows[1].x_off, 3);
@@ -185,7 +185,7 @@ mod tests {
             }
         );
         assert_eq!(
-            TileWindows::new(1_000_000, 1_000_000, TileLayout::default())?
+            TileWindows::try_new(1_000_000, 1_000_000, TileLayout::default())?
                 .next()
                 .unwrap()
                 .width,

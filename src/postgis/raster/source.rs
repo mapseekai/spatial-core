@@ -158,7 +158,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
         {
             return Err(invalid("raster has an invalid affine transform"));
         }
-        let windows = TileWindows::new(output_size.0, output_size.1, options.layout)
+        let windows = TileWindows::try_new(output_size.0, output_size.1, options.layout)
             .map_err(|e| invalid(&e.0))?;
         if windows.tile_count() > options.limits.max_records {
             return Err(PostGisError::ResourceLimit(

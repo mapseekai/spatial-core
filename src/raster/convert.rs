@@ -33,7 +33,7 @@ pub fn warp_to_path_with_progress<F>(
 where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
-    let options = Some(WarpOptions::new(args)?);
+    let options = Some(WarpOptions::try_new(args)?);
     let path = ffi::path_to_c_string(target)?;
     Ok(warp::warp_with_progress(source, &path, options, progress)?)
 }
@@ -52,7 +52,7 @@ pub fn translate_to_path_with_progress<F>(
 where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
-    let options = Some(TranslateOptions::new(args)?);
+    let options = Some(TranslateOptions::try_new(args)?);
     let path = ffi::path_to_c_string(target)?;
     Ok(translate::translate_with_progress(
         source, &path, options, progress,

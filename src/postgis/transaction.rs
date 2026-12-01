@@ -491,7 +491,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn qualified_type_validation_ignores_parentheses_in_schema() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let client = db.pool.get().await?;
         client.batch_execute("BEGIN").await?;
         let result = async {
@@ -521,7 +521,7 @@ mod tests {
     #[ignore = "requires dedicated PostGIS test database"]
     async fn concurrent_writers_serialize_per_target_without_blocking_other_tables()
     -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let dsn = std::env::var("SPATIAL_CORE_TEST_POSTGRES_DSN")?;
         let (observer, connection) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await?;
         let driver = tokio::spawn(connection);
@@ -568,7 +568,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn lock_timeout_rolls_back_and_the_pool_remains_usable() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let (blocker, connection) = tokio_postgres::connect(
             &std::env::var("SPATIAL_CORE_TEST_POSTGRES_DSN")?,
             tokio_postgres::NoTls,
@@ -617,7 +617,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn cancellation_at_commit_does_not_override_a_confirmed_commit() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result=async {
             let cancel=crate::control::Cancellation::default();
             let callback=|progress:super::super::WriteProgress| { if progress.stage == WriteStage::Committing { cancel.cancel(); } };
@@ -638,12 +638,12 @@ mod tests {
     async fn disconnect_during_commit_returns_unknown_and_discards_the_connection()
     -> anyhow::Result<()> {
         use crate::postgis::test_support::TestProxy;
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             db.vector("points")?
                 .write(VectorSource::new(points()), &WriteControl::default())
                 .await?;
-            let mut proxy = TestProxy::new(Some("COMMIT".into()), false).await?;
+            let mut proxy = TestProxy::try_new(Some("COMMIT".into()), false).await?;
             let pid = proxy
                 .pool
                 .get()
@@ -700,11 +700,11 @@ mod tests {
             test_support::{TestProxy, json_file},
         };
         tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build()?.block_on(async {
-            let db = TestDb::new().await?;
+            let db = TestDb::try_new().await?;
             let result = tokio::time::timeout(Duration::from_secs(10), async {
                 let features = (0..100).map(|i| format!(r#"{{"type":"Feature","properties":{{"value":{i}}},"geometry":{{"type":"Point","coordinates":[12,55]}}}}"#)).collect::<Vec<_>>().join(",");
                 let file = json_file(&format!(r#"{{"type":"FeatureCollection","features":[{features}]}}"#))?;
-                let vector_proxy = TestProxy::new(None, false).await?;
+                let vector_proxy = TestProxy::try_new(None, false).await?;
                 let vector_client = PostGisClient::from_pool(vector_proxy.pool.clone(), tokio_postgres::NoTls);
                 let report = PostGisVectorWriter::new(&vector_client, db.table("points")?).write(VectorSource::new(file.path()), &WriteControl::default()).await?;
                 assert_eq!(report.feature_count, 100);
@@ -713,7 +713,7 @@ mod tests {
                 dataset.set_spatial_ref(&gdal::spatial_ref::SpatialRef::from_epsg(4326)?)?;
                 dataset.set_geo_transform(&[0., 0.1, 0., 2., 0., -0.1])?;
                 drop(dataset);
-                let raster_proxy = TestProxy::new(None, false).await?;
+                let raster_proxy = TestProxy::try_new(None, false).await?;
                 let raster_client = PostGisClient::from_pool(raster_proxy.pool.clone(), tokio_postgres::NoTls);
                 let report = PostGisRasterWriter::new(&raster_client, db.table("tiles")?).tile_layout(TileLayout::tiled(1, 1)?).write(RasterSource::new(raster.path()), &WriteControl::default()).await?;
                 assert_eq!(report.tile_count, 64);
@@ -732,7 +732,7 @@ mod tests {
     async fn after_and_deferred_triggers_are_checked_before_reporting_success() -> anyhow::Result<()>
     {
         use crate::postgis::{ColumnName, vector::read_metadata};
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let table = db.table("points")?;
             let sql = table.sql();
@@ -751,7 +751,7 @@ mod tests {
                         assert_eq!(after, before);
                     } else {
                         let report = result?;
-                        let actual = read_metadata(&db.client, &table, &ColumnName::new("geom")?, &WriteControl::default()).await?;
+                        let actual = read_metadata(&db.client, &table, &ColumnName::try_new("geom")?, &WriteControl::default()).await?;
                         let mut expected = initial.extent.unwrap(); expected[0] += 1.; expected[2] += 1.;
                         assert_eq!(report.feature_count, 3);
                         assert_eq!(report.feature_count, actual.feature_count);
@@ -770,12 +770,12 @@ mod tests {
     async fn failed_cancel_connection_discards_without_waiting_for_running_sql()
     -> anyhow::Result<()> {
         use crate::{control::Cancellation, postgis::test_support::TestProxy};
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             db.vector("points")?.write(VectorSource::new(points()), &WriteControl::default()).await?;
             let sql = db.table("points")?.sql();
             db.pool.get().await?.batch_execute(&format!("CREATE FUNCTION {}.slow_copy() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN PERFORM pg_sleep(30); RETURN NEW; END$$; CREATE TRIGGER slow_copy BEFORE INSERT ON {sql} FOR EACH ROW EXECUTE FUNCTION {}.slow_copy()", db.schema, db.schema)).await?;
-            let proxy = TestProxy::new(None, true).await?;
+            let proxy = TestProxy::try_new(None, true).await?;
             let pid = proxy.pool.get().await?.query_one("SELECT pg_backend_pid()", &[]).await?.get::<_, i32>(0);
             let client = PostGisClient::from_pool(proxy.pool.clone(), tokio_postgres::NoTls);
             let table = db.table("points")?;
@@ -814,7 +814,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS database with event trigger privilege"]
     async fn ddl_trigger_row_changes_are_checked_after_finalization() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let table = db.table("points")?;
             let sql = table.sql();

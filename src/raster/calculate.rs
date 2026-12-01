@@ -127,7 +127,7 @@ impl Calculate {
         }
         self.job
             .run(Kind::Raster, false, control, |prepared, progress| {
-                let mut algorithm = Algorithm::new(&["raster", "calc"])?;
+                let mut algorithm = Algorithm::try_new(&["raster", "calc"])?;
                 validate_grid(&prepared.inputs)?;
                 for input in &prepared.inputs {
                     validate_bands(input)?;

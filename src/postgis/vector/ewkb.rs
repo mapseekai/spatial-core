@@ -142,7 +142,7 @@ mod tests {
             ("MULTIPOINT ZM ((1 2 3 4))", CoordinateDimension::Xyzm),
         ] {
             let wkb = gdal::vector::Geometry::from_wkt(wkt)?.wkb()?;
-            let column = GeometryColumn::new(
+            let column = GeometryColumn::try_new(
                 "geom",
                 super::super::GeometryKind::MultiPoint,
                 dimension,

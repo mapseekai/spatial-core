@@ -89,7 +89,7 @@ pub(crate) struct Algorithm<'a> {
     inputs: PhantomData<&'a Dataset>,
 }
 impl<'a> Algorithm<'a> {
-    pub(crate) fn new(path: &[&str]) -> Result<Self> {
+    pub(crate) fn try_new(path: &[&str]) -> Result<Self> {
         if supported_version()? < 3_120_000 {
             return Err(Error::unsupported(
                 "this algorithm requires GDAL 3.12 or later",
@@ -98,7 +98,7 @@ impl<'a> Algorithm<'a> {
         #[cfg(gdal_3_12)]
         {
             gdal::DriverManager::count();
-            let path = Strings::new(path.iter().copied())?;
+            let path = Strings::try_new(path.iter().copied())?;
             // SAFETY: the registry is owned, and the path list is NUL-terminated and live.
             let raw = unsafe {
                 let registry = ffi::GDALGetGlobalAlgorithmRegistry();
@@ -140,14 +140,14 @@ impl<'a> Algorithm<'a> {
                     })
                 }
                 Argument::Strings(values) => {
-                    let values = Strings::new(values.iter().map(String::as_str))?;
+                    let values = Strings::try_new(values.iter().map(String::as_str))?;
                     // SAFETY: GDAL copies the NUL-terminated list while its strings are live.
                     status(crate::operation::Stage::Prepare, || unsafe {
                         ffi::GDALAlgorithmArgSetAsStringList(arg, values.pointers().as_ptr())
                     })
                 }
                 Argument::DatasetNames(values) => {
-                    let values = Strings::new(values.iter().map(String::as_str))?;
+                    let values = Strings::try_new(values.iter().map(String::as_str))?;
                     // SAFETY: GDAL copies the live, NUL-terminated names list.
                     status(crate::operation::Stage::Prepare, || unsafe {
                         ffi::GDALAlgorithmArgSetDatasetNames(arg, values.pointers().as_ptr())
@@ -347,7 +347,7 @@ fn string(value: &str) -> Result<std::ffi::CString> {
 struct Strings(Vec<std::ffi::CString>);
 #[cfg(gdal_3_12)]
 impl Strings {
-    fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Result<Self> {
+    fn try_new<'a>(values: impl IntoIterator<Item = &'a str>) -> Result<Self> {
         values
             .into_iter()
             .map(string)
@@ -384,7 +384,7 @@ mod tests {
     fn older_gdal_rejects_algorithms_before_execution() {
         use crate::operation::{ErrorKind, OutputState, Stage};
 
-        assert!(matches!(Algorithm::new(&["raster", "calc"]), Err(error)
+        assert!(matches!(Algorithm::try_new(&["raster", "calc"]), Err(error)
             if error.kind() == ErrorKind::Unsupported
                 && error.stage() == Stage::Prepare
                 && error.output_state() == OutputState::NotModified));
@@ -403,7 +403,7 @@ mod tests {
             .write((0, 0), (2, 1), &mut Buffer::new((2, 1), vec![1, 2]))?;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("mapped.tif");
-        let mut algorithm = Algorithm::new(&["raster", "reclassify"])?;
+        let mut algorithm = Algorithm::try_new(&["raster", "reclassify"])?;
         algorithm.bind("input", &input)?;
         algorithm.set("output", Argument::String(path.to_str().unwrap()))?;
         algorithm.set("output-format", Argument::String("GTiff"))?;

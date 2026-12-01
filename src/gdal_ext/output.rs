@@ -29,11 +29,11 @@ pub(crate) fn absolute_output(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn reject_alias(source: &Source, output: &Path) -> Result<()> {
-    AliasCheck::new(output)?.check_source(source)
+    AliasCheck::try_new(output)?.check_source(source)
 }
 
 pub(crate) fn reject_dataset_alias(input: &Dataset, output: &Path) -> Result<()> {
-    AliasCheck::new(output)?.check_dataset(input)
+    AliasCheck::try_new(output)?.check_dataset(input)
 }
 
 // Snapshots last only through one operation's preflight; callers own the output directory.
@@ -43,7 +43,7 @@ pub(crate) struct AliasCheck {
     inputs: HashMap<PathBuf, FileIdentity>,
 }
 impl AliasCheck {
-    pub(crate) fn new(output: &Path) -> Result<Self> {
+    pub(crate) fn try_new(output: &Path) -> Result<Self> {
         let mut check = Self {
             output: output.to_owned(),
             targets: HashMap::new(),
@@ -400,7 +400,7 @@ mod tests {
         let source = dir.path().join("source.tfw");
         std::fs::write(&source, "caller owned")?;
         let output = dir.path().join("source.unknown");
-        let mut check = AliasCheck::new(&output)?;
+        let mut check = AliasCheck::try_new(&output)?;
         check.check_path(&source)?;
         assert_eq!(
             check.add_driver(Some("GTiff")).unwrap_err().kind(),
@@ -417,12 +417,12 @@ mod tests {
         let source = dir.path().join("输入.tif");
         std::fs::write(&source, "source")?;
         for output in [&source, dir.path()] {
-            assert!(AliasCheck::new(output)?.check_path(&source).is_err());
+            assert!(AliasCheck::try_new(output)?.check_path(&source).is_err());
         }
         let child = dir.path().join("new.tif");
-        assert!(AliasCheck::new(&child)?.check_path(dir.path()).is_err());
+        assert!(AliasCheck::try_new(&child)?.check_path(dir.path()).is_err());
         let other = tempfile::tempdir()?;
-        AliasCheck::new(&other.path().join("output.tif"))?.check_path(dir.path())?;
+        AliasCheck::try_new(&other.path().join("output.tif"))?.check_path(dir.path())?;
         #[cfg(unix)]
         {
             let symlink = dir.path().join("symlink.tif");
@@ -430,19 +430,19 @@ mod tests {
             std::os::unix::fs::symlink(&source, &symlink)?;
             std::fs::hard_link(&source, &hardlink)?;
             for output in [&symlink, &hardlink] {
-                assert!(AliasCheck::new(output)?.check_path(&source).is_err());
+                assert!(AliasCheck::try_new(output)?.check_path(&source).is_err());
             }
             let linked_dir = other.path().join("linked-directory");
             std::os::unix::fs::symlink(dir.path(), &linked_dir)?;
             assert!(
-                AliasCheck::new(&linked_dir.join("new.tif"))?
+                AliasCheck::try_new(&linked_dir.join("new.tif"))?
                     .check_path(dir.path())
                     .is_err()
             );
             // An aliased companion must be protected even if the output does not yet exist.
             let output = other.path().join("image.unknown");
             std::fs::hard_link(&source, output.with_extension("tfw"))?;
-            let mut check = AliasCheck::new(&output)?;
+            let mut check = AliasCheck::try_new(&output)?;
             check.check_path(&source)?;
             assert!(check.add_driver(Some("GTiff")).is_err());
         }

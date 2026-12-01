@@ -171,7 +171,7 @@ fn refresh_band(
         let proxy = translate(
             input,
             c"",
-            Some(TranslateOptions::new(args).map_err(inspect_error)?),
+            Some(TranslateOptions::try_new(args).map_err(inspect_error)?),
         )
         .map_err(|e| Error::native(Stage::Execute, e))?;
         return with_dataset(proxy, Stage::CloseSource, |ds| {
@@ -222,7 +222,7 @@ fn refresh_band(
     let stage = unsafe { Dataset::from_c_dataset(raw) };
     with_dataset(stage, Stage::CloseOutput, |_| Ok(()))?;
     args.extend(["-a_gt", "0", "1", "0", "0", "0", "1"]);
-    let opts = TranslateOptions::new(args).map_err(inspect_error)?;
+    let opts = TranslateOptions::try_new(args).map_err(inspect_error)?;
     let proxy = translate(
         input,
         &ffi::path_to_c_string(&vrt).map_err(inspect_error)?,
@@ -243,7 +243,7 @@ fn refresh_band(
                 ));
             }
             verify_external_slots(proxy, &staged, &[0], false)?;
-            let mut algorithm = Algorithm::new(&["raster", "overview", "refresh"])?;
+            let mut algorithm = Algorithm::try_new(&["raster", "overview", "refresh"])?;
             algorithm.bind("dataset", proxy)?;
             algorithm.set(
                 "bbox",

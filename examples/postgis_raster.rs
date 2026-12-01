@@ -31,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
         .batch_execute(&format!("CREATE SCHEMA {schema}"))
         .await?;
     let result = async {
-        let report = PostGisRasterWriter::new(&db, TableName::new(&schema, "tiles")?)
+        let report = PostGisRasterWriter::new(&db, TableName::try_new(&schema, "tiles")?)
             .tile_layout(TileLayout::tiled(1, 1)?)
             .write(RasterSource::new(file.path()), &WriteControl::default())
             .await?;

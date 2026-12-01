@@ -93,10 +93,10 @@ impl ColumnSchema {
     /// Construct a nullable column. Set nullable=false to require every value.
     /// # Errors
     /// Rejects invalid names or type modifiers.
-    pub fn new(name: impl Into<String>, data_type: PostgresType) -> Result<Self> {
+    pub fn try_new(name: impl Into<String>, data_type: PostgresType) -> Result<Self> {
         data_type.sql()?;
         Ok(Self {
-            name: ColumnName::new(name)?,
+            name: ColumnName::try_new(name)?,
             data_type,
             nullable: true,
         })
@@ -201,7 +201,7 @@ impl GeometryColumn {
     /// Construct a non-null geometry column.
     /// # Errors
     /// Rejects invalid identifiers and non-positive/out-of-range SRIDs.
-    pub fn new(
+    pub fn try_new(
         name: impl Into<String>,
         kind: GeometryKind,
         dimension: CoordinateDimension,
@@ -211,7 +211,7 @@ impl GeometryColumn {
             return Err(PostGisError::InvalidInput("SRID must be 1..=998999".into()));
         }
         Ok(Self {
-            name: ColumnName::new(name)?,
+            name: ColumnName::try_new(name)?,
             kind,
             dimension,
             srid,
@@ -235,10 +235,10 @@ impl VectorSchema {
     /// Create a schema with an `_id` bigint identity column.
     /// # Errors
     /// Rejects duplicate/reserved destination names and invalid types.
-    pub fn new(columns: Vec<ColumnSchema>, geometry: GeometryColumn) -> Result<Self> {
+    pub fn try_new(columns: Vec<ColumnSchema>, geometry: GeometryColumn) -> Result<Self> {
         let schema = Self {
             columns,
-            identity: ColumnName::new("_id")?,
+            identity: ColumnName::try_new("_id")?,
             geometry,
         };
         schema.validate()?;

@@ -259,7 +259,7 @@ mod tests {
     async fn dropping_a_stream_wakes_a_worker_waiting_on_bytes() -> Result<()> {
         let (finished, done) = oneshot::channel();
         let mut stream =
-            SourceStream::start(WriteLimits::new(8, 8, 10)?, move |metadata, sender| {
+            SourceStream::start(WriteLimits::try_new(8, 8, 10)?, move |metadata, sender| {
                 metadata.send(()).map_err(|_| PostGisError::Cancelled)?;
                 let result = (|| {
                     sender.send(vec![1; 8])?;
@@ -307,7 +307,7 @@ mod tests {
 
     #[tokio::test]
     async fn record_count_limit_fails_the_entire_stream() -> Result<()> {
-        let mut stream = SourceStream::start(WriteLimits::new(1, 8, 2)?, |metadata, sender| {
+        let mut stream = SourceStream::start(WriteLimits::try_new(1, 8, 2)?, |metadata, sender| {
             metadata.send(()).map_err(|_| PostGisError::Cancelled)?;
             for _ in 0..3 {
                 sender.send(vec![1])?;

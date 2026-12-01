@@ -1,6 +1,6 @@
 # spatial-core
 
-独立 Rust 底层 GIS 能力库，提供 GDAL 栅格与矢量处理分析、可取消的 PostGIS 事务写入、显式 GDAL 配置作用域，以及可选的 DuckDB 矢量分析后端。
+Rust 底层 GIS 库，提供 GDAL 栅格与矢量处理分析、可取消的 PostGIS 事务写入、显式 GDAL 配置作用域，以及可选的 DuckDB 矢量分析后端。
 
 本库不依赖外部服务进程或业务数据库即可编译并运行默认测试；算子注册、HTTP/RPC 接口、租户鉴权、任务调度与 DAG 编排由调用方负责。
 
@@ -113,7 +113,7 @@ use spatial_core::postgis::{PostGisClient, TableName, WriteControl};
 
 async fn import_roads(pool: deadpool_postgres::Pool) -> spatial_core::postgis::Result<()> {
     let db = PostGisClient::from_pool(pool, tokio_postgres::NoTls);
-    let report = PostGisVectorWriter::new(&db, TableName::new("gis", "roads")?)
+    let report = PostGisVectorWriter::new(&db, TableName::try_new("gis", "roads")?)
         .target_srid(3857)
         .write(
             VectorSource::new("roads.gpkg").layer_name("roads"),

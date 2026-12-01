@@ -14,7 +14,7 @@ impl TryFrom<Vec<&str>> for WarpOptions {
     type Error = GdalError;
 
     fn try_from(value: Vec<&str>) -> Result<Self> {
-        WarpOptions::new(value)
+        WarpOptions::try_new(value)
     }
 }
 
@@ -29,7 +29,7 @@ where
 {
     let mut options = match options {
         Some(options) => options,
-        None => WarpOptions::new(std::iter::empty::<&str>())?,
+        None => WarpOptions::try_new(std::iter::empty::<&str>())?,
     };
 
     let mut progress_state = ProgressCallbackState::new(&mut progress);

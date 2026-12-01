@@ -26,7 +26,7 @@ macro_rules! options {
             pub(super) c_options: *mut gdal_sys::$raw,
         }
         impl $name {
-            pub(crate) fn new<S: Into<Vec<u8>>, I: IntoIterator<Item = S>>(
+            pub(crate) fn try_new<S: Into<Vec<u8>>, I: IntoIterator<Item = S>>(
                 args: I,
             ) -> Result<Self> {
                 let strings = args
@@ -108,14 +108,14 @@ pub(crate) enum Options {
     BuildVrt(VrtOptions),
 }
 impl Options {
-    pub(crate) fn new(kind: Kind, args: &[String]) -> Result<Self> {
+    pub(crate) fn try_new(kind: Kind, args: &[String]) -> Result<Self> {
         let args = args.iter().map(String::as_str);
         Ok(match kind {
-            Kind::Translate => Self::Translate(TranslateOptions::new(args)?),
-            Kind::Warp => Self::Warp(WarpOptions::new(args)?),
-            Kind::Dem => Self::Dem(DemOptions::new(args)?),
-            Kind::Rasterize => Self::Rasterize(RasterizeOptions::new(args)?),
-            Kind::BuildVrt => Self::BuildVrt(VrtOptions::new(args)?),
+            Kind::Translate => Self::Translate(TranslateOptions::try_new(args)?),
+            Kind::Warp => Self::Warp(WarpOptions::try_new(args)?),
+            Kind::Dem => Self::Dem(DemOptions::try_new(args)?),
+            Kind::Rasterize => Self::Rasterize(RasterizeOptions::try_new(args)?),
+            Kind::BuildVrt => Self::BuildVrt(VrtOptions::try_new(args)?),
         })
     }
 

@@ -96,15 +96,15 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS test database"]
     async fn metadata_blocks_replacement_until_its_snapshot_is_complete() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let table = db.table("metadata")?;
             let sql = table.sql();
             db.pool.get().await?.batch_execute(&format!("CREATE TABLE {sql}(old_col integer,geom geometry(Point,4326)); INSERT INTO {sql} VALUES(1,ST_SetSRID(ST_Point(12,55),4326))")).await?;
-            let mut proxy = TestProxy::new(Some(format!("SELECT count(*) FROM {sql}")), false).await?;
+            let mut proxy = TestProxy::try_new(Some(format!("SELECT count(*) FROM {sql}")), false).await?;
             let client = PostGisClient::from_pool(proxy.pool.clone(), tokio_postgres::NoTls);
             let target = table.clone();
-            let read = tokio::spawn(async move { read_metadata(&client, &target, &ColumnName::new("geom")?, &WriteControl::default()).await });
+            let read = tokio::spawn(async move { read_metadata(&client, &target, &ColumnName::try_new("geom")?, &WriteControl::default()).await });
             tokio::time::timeout(Duration::from_secs(10), &mut proxy.reached).await??;
             let (ddl, driver) = tokio_postgres::connect(&std::env::var("SPATIAL_CORE_TEST_POSTGRES_DSN")?, tokio_postgres::NoTls).await?;
             let driver = tokio::spawn(driver);
@@ -129,7 +129,7 @@ mod tests {
             assert_eq!(old.feature_count, 1);
             assert_eq!(old.extent, Some([12., 55., 12., 55.]));
             drop(observer);
-            let new = read_metadata(&db.client, &table, &ColumnName::new("geom")?, &WriteControl::default()).await?;
+            let new = read_metadata(&db.client, &table, &ColumnName::try_new("geom")?, &WriteControl::default()).await?;
             assert_eq!(new.columns[0].name, "new_col");
             assert_eq!(new.srid, Some(3857));
             assert_eq!(new.feature_count, 1);

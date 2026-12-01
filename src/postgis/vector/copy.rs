@@ -580,7 +580,7 @@ mod tests {
                 vec!["16777217", "1.00000001", "0.1", "1e39", "1e-50"],
             ),
         ] {
-            let column = ColumnSchema::new("value", kind)?;
+            let column = ColumnSchema::try_new("value", kind)?;
             for text in accepted {
                 let mut row = Vec::new();
                 push_field(
@@ -611,7 +611,7 @@ mod tests {
                 assert!(row.is_empty());
             }
         }
-        let double = ColumnSchema::new("value", PostgresType::DoublePrecision)?;
+        let double = ColumnSchema::try_new("value", PostgresType::DoublePrecision)?;
         for value in [f64::from_bits(1), f64::MAX, -f64::MIN_POSITIVE, 0.1] {
             let exact = format!("{value:.1074}");
             let mut from_text = Vec::new();
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn binary_text_preserves_control_characters_rejects_nul_and_enforces_budget() -> Result<()> {
-        let column = ColumnSchema::new("text", PostgresType::Text)?;
+        let column = ColumnSchema::try_new("text", PostgresType::Text)?;
         let mut encoded = Vec::new();
         push_field(
             &mut encoded,
@@ -674,7 +674,7 @@ mod tests {
 
     #[test]
     fn binary_decimals_preserve_exact_digits_and_reject_rounding() -> Result<()> {
-        let column = ColumnSchema::new(
+        let column = ColumnSchema::try_new(
             "value",
             PostgresType::Decimal {
                 precision: 30,
@@ -709,7 +709,7 @@ mod tests {
             .is_err()
         );
 
-        let negative = ColumnSchema::new(
+        let negative = ColumnSchema::try_new(
             "value",
             PostgresType::Decimal {
                 precision: 2,
@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     fn binary_arrays_and_jsonb_encode_postgres_wire_headers() -> Result<()> {
-        let array_col = ColumnSchema::new("arr", PostgresType::IntegerArray)?;
+        let array_col = ColumnSchema::try_new("arr", PostgresType::IntegerArray)?;
         let mut empty = Vec::new();
         push_field(
             &mut empty,
@@ -770,7 +770,7 @@ mod tests {
             -1
         );
 
-        let jsonb_col = ColumnSchema::new("doc", PostgresType::Jsonb)?;
+        let jsonb_col = ColumnSchema::try_new("doc", PostgresType::Jsonb)?;
         let mut jsonb = Vec::new();
         push_field(
             &mut jsonb,
@@ -790,7 +790,7 @@ mod tests {
             push_field(
                 &mut Vec::new(),
                 Some(FieldValue::Integer64Value(9007199254740993)),
-                &ColumnSchema::new("v", PostgresType::DoublePrecision)?,
+                &ColumnSchema::try_new("v", PostgresType::DoublePrecision)?,
                 usize::MAX
             )
             .is_err()
@@ -799,7 +799,7 @@ mod tests {
             push_field(
                 &mut Vec::new(),
                 Some(FieldValue::IntegerValue(16777217)),
-                &ColumnSchema::new("v", PostgresType::Real)?,
+                &ColumnSchema::try_new("v", PostgresType::Real)?,
                 usize::MAX
             )
             .is_err()
@@ -808,7 +808,7 @@ mod tests {
             push_str_field(
                 &mut Vec::new(),
                 "abcd",
-                &ColumnSchema::new("v", PostgresType::Varchar(3))?,
+                &ColumnSchema::try_new("v", PostgresType::Varchar(3))?,
                 4096
             )
             .is_err()
@@ -817,7 +817,7 @@ mod tests {
             push_str_field(
                 &mut Vec::new(),
                 "1.5",
-                &ColumnSchema::new("v", PostgresType::Integer)?,
+                &ColumnSchema::try_new("v", PostgresType::Integer)?,
                 4096
             )
             .is_err()
@@ -826,7 +826,7 @@ mod tests {
             push_str_field(
                 &mut Vec::new(),
                 "2026-01-01T12:00:00",
-                &ColumnSchema::new("v", PostgresType::TimestampTz(6))?,
+                &ColumnSchema::try_new("v", PostgresType::TimestampTz(6))?,
                 4096
             )
             .is_err()
@@ -835,7 +835,7 @@ mod tests {
             push_str_field(
                 &mut Vec::new(),
                 "2026-01-01T12:00:00.1234+08:00",
-                &ColumnSchema::new("v", PostgresType::TimestampTz(3))?,
+                &ColumnSchema::try_new("v", PostgresType::TimestampTz(3))?,
                 4096
             )
             .is_err()
@@ -851,7 +851,7 @@ mod tests {
                 (PostgresType::TimestampTz(precision), "Z"),
                 (PostgresType::TimestampTz(precision), "+08:00"),
             ] {
-                let column = ColumnSchema::new("time", kind)?;
+                let column = ColumnSchema::try_new("time", kind)?;
                 for seconds in ["60", "60.5", "60.123456"] {
                     let mut row = Vec::new();
                     let text = format!("2016-12-31T23:59:{seconds}{offset}");

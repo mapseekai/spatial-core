@@ -241,7 +241,7 @@ mod tests {
         config.password("hidden-postgis-password");
         let pool = Pool::builder(Manager::new(config, NoTls)).build()?;
         let client = PostGisClient::from_pool(pool, NoTls);
-        let table = TableName::new("test", "hidden-table")?;
+        let table = TableName::try_new("test", "hidden-table")?;
         let control = WriteControl::default().on_progress(&|_| {});
         let raster = PostGisRasterWriter::new(&client, table.clone()).options(
             RasterWriteOptions::default().storage(RasterStorage::OutDb {
@@ -285,7 +285,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS Raster database"]
     async fn extension_resolution_is_transaction_local() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             db.pool
                 .get()
@@ -298,7 +298,7 @@ mod tests {
             let metadata = read_metadata(
                 &db.client,
                 &db.table("points")?,
-                &ColumnName::new("geom")?,
+                &ColumnName::try_new("geom")?,
                 &WriteControl::default(),
             )
             .await?;
@@ -311,7 +311,7 @@ mod tests {
             let metadata = crate::postgis::raster::read_metadata(
                 &db.client,
                 &table,
-                &ColumnName::new("rast")?,
+                &ColumnName::try_new("rast")?,
                 &WriteControl::default(),
             )
             .await?;

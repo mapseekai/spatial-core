@@ -5,7 +5,7 @@
 //! use spatial_core::postgis::raster::{PostGisRasterWriter, RasterSource, TileLayout};
 //!
 //! # async fn import(db: &PostGisClient) -> anyhow::Result<()> {
-//! let report = PostGisRasterWriter::new(db, TableName::new("gis", "elevation")?)
+//! let report = PostGisRasterWriter::new(db, TableName::try_new("gis", "elevation")?)
 //!     .tile_layout(TileLayout::tiled(256, 256)?)
 //!     .write(RasterSource::new("elevation.tif"), &WriteControl::default())
 //!     .await?;
