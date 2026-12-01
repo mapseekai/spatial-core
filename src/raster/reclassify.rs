@@ -200,7 +200,7 @@ impl Reclassify {
                 let path = prepared.temporary_path("reclassified.vrt")?;
                 let view_path = prepared.temporary_path("selected.vrt")?;
                 let view_name = crate::dataset::local_name(&view_path)?;
-                let mut view_options = utility::Options::new(
+                let mut view_options = utility::Options::try_new(
                     utility::Kind::Translate,
                     &[
                         "-of".into(),
@@ -223,7 +223,7 @@ impl Reclassify {
                         .as_mut()
                         .ok_or_else(|| Error::invalid("cannot create band view"))?;
                     view.flush_cache().map_err(inspect_error)?;
-                    let mut algorithm = Algorithm::new(&["raster", "reclassify"])?;
+                    let mut algorithm = Algorithm::try_new(&["raster", "reclassify"])?;
                     algorithm.bind("input", view)?;
                     algorithm.set(
                         "output",
@@ -422,7 +422,7 @@ fn check_kept_validity(
 ) -> Result<()> {
     // Keep with an inherited sentinel must preserve the selected band's validity mask.
     let (width, height) = source.size();
-    let windows = TileWindows::new(width, height, TileLayout::default())
+    let windows = TileWindows::try_new(width, height, TileLayout::default())
         .map_err(|error| Error::invalid(error.to_string()))?;
     let count = windows.tile_count();
     let source = source.open_mask_band().map_err(inspect_error)?;

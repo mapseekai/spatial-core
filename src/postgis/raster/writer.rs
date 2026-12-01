@@ -51,8 +51,8 @@ impl Default for RasterWriteOptions {
             storage: RasterStorage::InDb,
             target_srid: None,
             resampling: Resampling::Nearest,
-            identity: ColumnName::new("_id").expect("valid literal"),
-            column: ColumnName::new("rast").expect("valid literal"),
+            identity: ColumnName::try_new("_id").expect("valid literal"),
+            column: ColumnName::try_new("rast").expect("valid literal"),
         }
     }
 }
@@ -256,7 +256,7 @@ mod tests {
         );
         input.close()?;
 
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let table = db.table("raster_nodata")?;
             let control = WriteControl::default();
@@ -363,7 +363,7 @@ mod tests {
                 None,
             ),
         ];
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             db.pool.get().await?.batch_execute("SET postgis.enable_outdb_rasters = true; SET postgis.gdal_enabled_drivers = 'GTiff'").await?;
             for (index, (file, pixel_type, expected, nodata)) in fixtures.iter().enumerate() {
@@ -393,7 +393,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS Raster database with OutDB permission"]
     async fn indb_outdb_whole_and_tiles_read_back_real_pixels() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let file = raster_file()?;
         let result = async {
             db.pool.get().await?.batch_execute("SET postgis.enable_outdb_rasters = true; SET postgis.gdal_enabled_drivers = 'GTiff'").await?;
@@ -419,7 +419,7 @@ mod tests {
                     assert_eq!(catalog.get::<_, i32>(1),2);
                     assert_eq!(catalog.get::<_, Vec<String>>(2),["16BUI","16BUI"]);
                     if tiled { assert!(catalog.get::<_, Option<i32>>(3).is_none()); }
-                    let metadata = super::super::read_metadata(&db.client, &db.table(&name)?, &ColumnName::new("rast")?, &WriteControl::default()).await?;
+                    let metadata = super::super::read_metadata(&db.client, &db.table(&name)?, &ColumnName::try_new("rast")?, &WriteControl::default()).await?;
                     assert_eq!(metadata.tile_count, report.tile_count); assert_eq!(metadata.srids, [4326]);
                     assert_eq!(metadata.heterogeneous, tiled); // edge tile dimensions vary
                 }
@@ -434,7 +434,7 @@ mod tests {
     #[ignore = "requires dedicated PostGIS Raster test database"]
     async fn raster_cancel_budget_and_old_constraints_preserve_existing_rows() -> anyhow::Result<()>
     {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let file = raster_file()?;
         let result = async {
             let table = db.table("tiles")?;
@@ -463,7 +463,7 @@ mod tests {
                     options
                         .clone()
                         .mode(WriteMode::ReplaceTable)
-                        .limits(WriteLimits::new(32, 64, 10)?),
+                        .limits(WriteLimits::try_new(32, 64, 10)?),
                 )
                 .write(RasterSource::new(file.path()), &WriteControl::default())
                 .await
@@ -504,7 +504,7 @@ mod tests {
     #[ignore = "requires dedicated PostGIS Raster database"]
     async fn precise_scale_nodata_and_reprojection_survive_catalog_rounding() -> anyhow::Result<()>
     {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             for (name, scale, nodata, target) in [
                 ("control", 0.1, None, None),
@@ -548,7 +548,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS Raster database"]
     async fn replace_rows_checks_precise_headers_after_all_triggers() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let file = tempfile::NamedTempFile::with_suffix(".tif")?;
             let mut dataset = gdal::DriverManager::get_driver_by_name("GTiff")?.create_with_band_type::<f64, _>(file.path(), 2, 2, 1)?;

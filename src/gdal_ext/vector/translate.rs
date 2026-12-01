@@ -17,7 +17,7 @@ use std::{
 pub(crate) struct Options(NonNull<gdal_sys::GDALVectorTranslateOptions>);
 
 impl Options {
-    pub(crate) fn new(args: &[String]) -> Result<Self> {
+    pub(crate) fn try_new(args: &[String]) -> Result<Self> {
         let strings = args
             .iter()
             .map(|arg| CString::new(arg.as_bytes()))

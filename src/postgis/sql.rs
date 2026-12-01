@@ -21,7 +21,7 @@ impl ColumnName {
     /// Validate an identifier without changing case or Unicode.
     /// # Errors
     /// Rejects empty, NUL-containing, or overlong names.
-    pub fn new(value: impl Into<String>) -> Result<Self> {
+    pub fn try_new(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
         validate(&value)?;
         Ok(Self(value))
@@ -39,7 +39,7 @@ impl TryFrom<&str> for ColumnName {
     type Error = PostGisError;
 
     fn try_from(value: &str) -> Result<Self> {
-        Self::new(value)
+        Self::try_new(value)
     }
 }
 
@@ -60,7 +60,7 @@ impl TableName {
     /// Construct a qualified name. Neither component is split on dots.
     /// # Errors
     /// Rejects empty, NUL-containing, or overlong identifiers.
-    pub fn new(schema: impl Into<String>, table: impl Into<String>) -> Result<Self> {
+    pub fn try_new(schema: impl Into<String>, table: impl Into<String>) -> Result<Self> {
         let schema = schema.into();
         let table = table.into();
         validate(&schema)?;
@@ -99,7 +99,7 @@ impl TryFrom<(&str, &str)> for TableName {
     type Error = PostGisError;
 
     fn try_from((schema, table): (&str, &str)) -> Result<Self> {
-        Self::new(schema, table)
+        Self::try_new(schema, table)
     }
 }
 
@@ -108,16 +108,19 @@ mod tests {
     use super::*;
     #[test]
     fn identifiers_are_quoted_without_changing_their_identity() -> Result<()> {
-        assert_eq!(TableName::new("a.b", "x\"中")?.sql(), "\"a.b\".\"x\"\"中\"");
-        assert!(ColumnName::new("a".repeat(64)).is_err());
-        assert!(ColumnName::new("a\0b").is_err());
+        assert_eq!(
+            TableName::try_new("a.b", "x\"中")?.sql(),
+            "\"a.b\".\"x\"\"中\""
+        );
+        assert!(ColumnName::try_new("a".repeat(64)).is_err());
+        assert!(ColumnName::try_new("a\0b").is_err());
         assert_ne!(
-            TableName::new("a", "b.c")?.lock_key(),
-            TableName::new("a.b", "c")?.lock_key()
+            TableName::try_new("a", "b.c")?.lock_key(),
+            TableName::try_new("a.b", "c")?.lock_key()
         );
         assert_ne!(
-            TableName::new("A", "b")?.lock_key(),
-            TableName::new("a", "b")?.lock_key()
+            TableName::try_new("A", "b")?.lock_key(),
+            TableName::try_new("a", "b")?.lock_key()
         );
         Ok(())
     }

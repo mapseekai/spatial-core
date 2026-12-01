@@ -249,7 +249,7 @@ pub(super) fn execute(
                 if active {
                     args.push("-progress".into());
                 }
-                Some(ffi::Options::new(&args).map_err(|e| Error::native(Stage::Prepare, e))?)
+                Some(ffi::Options::try_new(&args).map_err(|e| Error::native(Stage::Prepare, e))?)
             }
             Request::Typed(_) => None,
         };
@@ -260,7 +260,7 @@ pub(super) fn execute(
             Request::Typed(options) => {
                 let target = target::prepare(&source, input, &output_path, options)?;
                 native_options = Some(
-                    ffi::Options::new(&options.args(
+                    ffi::Options::try_new(&options.args(
                         &target.driver,
                         &target.layers,
                         active,

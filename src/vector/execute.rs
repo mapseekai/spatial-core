@@ -46,7 +46,7 @@ impl Output {
             ));
         }
         output::check_vector_creation(&output::absolute_output(&self.path)?, &driver, 1)?;
-        let mut aliases = output::AliasCheck::new(&self.path)?;
+        let mut aliases = output::AliasCheck::try_new(&self.path)?;
         aliases.add_driver(Some(&driver.short_name()))?;
         Ok(aliases)
     }

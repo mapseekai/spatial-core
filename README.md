@@ -113,7 +113,7 @@ use spatial_core::postgis::{PostGisClient, TableName, WriteControl};
 
 async fn import_roads(pool: deadpool_postgres::Pool) -> spatial_core::postgis::Result<()> {
     let db = PostGisClient::from_pool(pool, tokio_postgres::NoTls);
-    let report = PostGisVectorWriter::new(&db, TableName::new("gis", "roads")?)
+    let report = PostGisVectorWriter::new(&db, TableName::try_new("gis", "roads")?)
         .target_srid(3857)
         .write(
             VectorSource::new("roads.gpkg").layer_name("roads"),

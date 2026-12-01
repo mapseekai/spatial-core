@@ -92,10 +92,10 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS Raster database"]
     async fn mixed_srids_have_no_extent_but_edge_tiles_do() -> anyhow::Result<()> {
-        let db = TestDb::new().await?;
+        let db = TestDb::try_new().await?;
         let result = async {
             let table = db.table("tiles")?;
-            let column = ColumnName::new("rast")?;
+            let column = ColumnName::try_new("rast")?;
             let sql = table.sql();
             db.pool.get().await?.batch_execute(&format!("CREATE TABLE {sql}(rast raster); INSERT INTO {sql} VALUES (ST_MakeEmptyRaster(2,2,100,30,0.01,-0.01,0,0,4326)),(ST_MakeEmptyRaster(2,2,11131949,3503549,10,-10,0,0,3857)),(NULL)")).await?;
             let mixed = read_metadata(&db.client, &table, &column, &WriteControl::default()).await?;

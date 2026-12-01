@@ -10,7 +10,7 @@
 //!
 //! # async fn import(pool: deadpool_postgres::Pool) -> spatial_core::postgis::Result<()> {
 //! let db = PostGisClient::from_pool(pool, tokio_postgres::NoTls);
-//! let report = PostGisVectorWriter::new(&db, TableName::new("gis", "roads")?)
+//! let report = PostGisVectorWriter::new(&db, TableName::try_new("gis", "roads")?)
 //!     .target_srid(3857)
 //!     .write(VectorSource::new("roads.gpkg").layer_name("roads"), &WriteControl::default())
 //!     .await?;
@@ -52,7 +52,7 @@ mod test_support {
     }
 
     impl TestDb {
-        pub async fn new() -> anyhow::Result<Self> {
+        pub async fn try_new() -> anyhow::Result<Self> {
             let dsn = std::env::var("SPATIAL_CORE_TEST_POSTGRES_DSN")?;
             let pool = Pool::builder(Manager::new(dsn.parse()?, tokio_postgres::NoTls))
                 .max_size(1)
@@ -69,7 +69,7 @@ mod test_support {
             })
         }
         pub fn table(&self, name: &str) -> Result<TableName> {
-            TableName::new(&self.schema, name)
+            TableName::try_new(&self.schema, name)
         }
         pub fn vector(&self, name: &str) -> Result<PostGisVectorWriter<'_>> {
             Ok(PostGisVectorWriter::new(&self.client, self.table(name)?))
@@ -160,7 +160,7 @@ mod test_support {
     }
 
     impl TestProxy {
-        pub async fn new(
+        pub async fn try_new(
             statement: Option<String>,
             refuse_new_connections: bool,
         ) -> anyhow::Result<Self> {

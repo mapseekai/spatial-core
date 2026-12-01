@@ -25,7 +25,7 @@ pub fn dem_to_path_with_progress<F>(
 where
     F: FnMut(GdalOperationProgress) -> bool + Send,
 {
-    let options = DemOptions::new(args.iter().map(String::as_str))?;
+    let options = DemOptions::try_new(args.iter().map(String::as_str))?;
     let path = path_to_c_string(target)?;
     let mode = CString::new(mode.name())?;
     let mut callback = ProgressCallbackState::new(&mut progress);

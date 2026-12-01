@@ -145,7 +145,7 @@ pub(super) fn run(
         destination,
         control,
         |inputs, destination, progress| {
-            let algorithm = Algorithm::new(&[
+            let algorithm = Algorithm::try_new(&[
                 "vector",
                 match action {
                     Action::Clean { .. } => "clean-coverage",
@@ -384,7 +384,7 @@ pub(super) fn run(
                 let (check, processing) = match action {
                     Action::Check { gap, .. } => (Some((algorithm, gap)), None),
                     Action::Simplify { .. } => {
-                        let check = Algorithm::new(&["vector", "check-coverage"])?;
+                        let check = Algorithm::try_new(&["vector", "check-coverage"])?;
                         (Some((check, 0.)), Some(algorithm))
                     }
                     Action::Clean { .. } => (None, Some(algorithm)),

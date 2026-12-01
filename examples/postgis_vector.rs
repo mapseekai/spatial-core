@@ -18,7 +18,7 @@ async fn main() -> anyhow::Result<()> {
         .batch_execute(&format!("CREATE SCHEMA {schema}"))
         .await?;
     let result = async {
-        let table = TableName::new(&schema, "points")?;
+        let table = TableName::try_new(&schema, "points")?;
         let report = PostGisVectorWriter::new(&db, table.clone())
             .options(VectorWriteOptions::default().target_srid(3857))
             .write(

@@ -47,7 +47,11 @@ impl WriteLimits {
     ///
     /// # Errors
     /// Rejects zero limits, records larger than the queue, or queues above u32::MAX.
-    pub fn new(max_record_bytes: usize, max_queued_bytes: usize, max_records: u64) -> Result<Self> {
+    pub fn try_new(
+        max_record_bytes: usize,
+        max_queued_bytes: usize,
+        max_records: u64,
+    ) -> Result<Self> {
         if max_record_bytes == 0
             || max_record_bytes > max_queued_bytes
             || max_queued_bytes > u32::MAX as usize

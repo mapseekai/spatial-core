@@ -17,7 +17,7 @@ impl TryFrom<Vec<&str>> for TranslateOptions {
     type Error = GdalError;
 
     fn try_from(value: Vec<&str>) -> Result<Self> {
-        TranslateOptions::new(value)
+        TranslateOptions::try_new(value)
     }
 }
 
@@ -44,7 +44,7 @@ where
 {
     let mut options = match options {
         Some(options) => options,
-        None => TranslateOptions::new(std::iter::empty::<&str>())?,
+        None => TranslateOptions::try_new(std::iter::empty::<&str>())?,
     };
 
     let mut progress_state = ProgressCallbackState::new(&mut progress);

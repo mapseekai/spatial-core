@@ -73,7 +73,7 @@ impl Job {
             driver: None,
             creation: self.creation,
             state: OutputState::NotModified,
-            aliases: output::AliasCheck::new(&self.path)?,
+            aliases: output::AliasCheck::try_new(&self.path)?,
             source_open_options: self.sources.iter().any(Source::has_open_options),
         };
         let result = (|| {
@@ -167,7 +167,7 @@ impl Prepared {
         ];
         self.creation.append_args("-co", &mut args);
         let mut options =
-            utility::Options::new(utility::Kind::Translate, &args).map_err(processing_error)?;
+            utility::Options::try_new(utility::Kind::Translate, &args).map_err(processing_error)?;
         self.state = OutputState::MayHaveChanged;
         let outcome = options.execute(std::slice::from_ref(input), &self.name, None, progress);
         self.output = outcome.output;
@@ -220,7 +220,7 @@ impl Prepared {
             ));
         }
         let mut options =
-            utility::Options::new(kind, args).map_err(|e| Error::native(Stage::Prepare, e))?;
+            utility::Options::try_new(kind, args).map_err(|e| Error::native(Stage::Prepare, e))?;
         let driver = args
             .windows(2)
             .rev()
@@ -520,7 +520,7 @@ mod tests {
             driver: None,
             creation: Options::default(),
             state: OutputState::NotModified,
-            aliases: output::AliasCheck::new(&out)?,
+            aliases: output::AliasCheck::try_new(&out)?,
             source_open_options: false,
         };
         let sources = [
