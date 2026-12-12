@@ -1,13 +1,13 @@
 [package]
 name = "spatial-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.98.1"
 description = "Low-level GIS conversion, metadata, and cancellable PostGIS ingestion"
 readme = "README.md"
 repository = "https://github.com/mapseekai/spatial-core"
 license-file = "LICENSE"
-publish = false
+publish = true
 
 [lib]
 name = "spatial_core"

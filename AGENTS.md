@@ -13,5 +13,5 @@
 - 私有单元测试放在对应源码的 `#[cfg(test)] mod tests` 中；独立集成测试须镜像 `src/` 路径，同一源码文件最多对应一份独立测试文件。
 - GDAL 配置必须显式传入或通过配置 API 初始化，禁止隐式读取当前工作目录下的 TOML。
 - 修改后运行 `bash scripts/ci/check.sh`；PostGIS 变更须在专用可丢弃数据库运行 `bash scripts/ci/test-postgis.sh`；DuckDB 变更须运行 `bash scripts/ci/test-duckdb.sh`（详见 [测试指南](docs/TESTING.md)）。缺失环境、被 ignore 的测试和未执行项不得计为通过。
-- 保留根目录 `LICENSE` 和 [第三方归属声明](docs/third-party-notices.md)。未经明确授权不得修改 `publish = false`、仓库归属或变更许可。
+- 保留根目录 `LICENSE` 和 [第三方归属声明](docs/third-party-notices.md)。未经明确授权不得修改 `Cargo.toml` 的 `publish` 设置、仓库归属或许可。
 - 不依赖用户级 Cargo 配置或预存构建产物掩盖独立构建问题。

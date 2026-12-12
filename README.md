@@ -17,14 +17,16 @@ Rust 底层 GIS 库，提供 GDAL 栅格与矢量处理分析、可取消的 Pos
 
 ## 快速接入
 
-[spatial-core 0.1.0](https://crates.io/crates/spatial-core/0.1.0) 已发布至 crates.io。要使用 [GitHub 仓库](https://github.com/mapseekai/spatial-core) 中的本地修改，请在相邻项目的 `Cargo.toml` 中引用源码目录。
+在项目的 `Cargo.toml` 中添加 [spatial-core 0.2.0](https://crates.io/crates/spatial-core/0.2.0)。从 0.1.0 升级时，请先查看[迁移说明](#迁移已有调用方)，了解错误处理、OGR 元数据和依赖导入路径的变化。
 
 ```toml
 [dependencies]
-spatial-core = { path = "../spatial-core" }
-# 启用可选 DuckDB 后端：
-# spatial-core = { path = "../spatial-core", features = ["duckdb"] }
+spatial-core = "0.2.0"
+# 如需 DuckDB 后端，用下面这行替换上面的依赖
+# spatial-core = { version = "0.2.0", features = ["duckdb"] }
 ```
+
+本地联调时，可以改用 `spatial-core = { path = "../spatial-core" }` 引用相邻的源码目录。
 
 crate 导出名为 `spatial_core`，固定 Rust **1.98.1**（edition 2024）。所有同步 GDAL 与 DuckDB 操作应在调用方的 blocking 线程执行；PostGIS 异步 writer 自行管理 blocking reader，连接池与 Tokio runtime 由调用方提供。
 
@@ -183,4 +185,4 @@ cargo run --locked --example vector_analysis
 
 ## 许可
 
-本项目适用 [All rights reserved](LICENSE)，未授予开源许可；`Cargo.toml` 保持 `publish = false`。第三方组件及上游代码片段的归属与许可见 [third-party-notices.md](docs/third-party-notices.md)。
+本项目适用 [All rights reserved](LICENSE)，未授予开源许可。第三方组件及上游代码片段的归属与许可见 [third-party-notices.md](docs/third-party-notices.md)。

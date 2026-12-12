@@ -12,8 +12,8 @@ package = manifest["package"]
 for name in ("name", "version", "edition", "rust-version"):
     if not isinstance(package.get(name), str):
         errors.append(f"package.{name} must be explicit, not workspace-inherited")
-if package.get("publish") is not False:
-    errors.append("package.publish must remain false until publication is authorized")
+if package.get("publish") is not True:
+    errors.append("package.publish must be explicitly set to true")
 if package.get("license-file") != "LICENSE" or not (ROOT / "LICENSE").is_file():
     errors.append("the original LICENSE must remain included")
 if "workspace" in manifest or "workspace" in manifest.get("lints", {}):
