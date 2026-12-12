@@ -56,7 +56,7 @@ impl PixelType {
             G::Float32 => Self::Float32,
             G::Float64 => Self::Float64,
             _ => {
-                return Err(PostGisError::Unsupported(format!(
+                return Err(PostGisError::unsupported(format!(
                     "raster pixel type {value:?}"
                 )));
             }

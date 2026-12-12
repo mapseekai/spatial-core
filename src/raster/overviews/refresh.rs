@@ -1,4 +1,7 @@
-use super::{has_stored_mask, resampling, sidecar, verify_external_slots};
+use super::{
+    resampling,
+    storage::{has_stored_mask, sidecar, verify_external_slots},
+};
 use crate::{
     config::gdal::GdalOptions,
     dataset::{Kind, Source},
@@ -171,7 +174,7 @@ fn refresh_band(
         let proxy = translate(
             input,
             c"",
-            Some(TranslateOptions::try_new(args).map_err(inspect_error)?),
+            TranslateOptions::try_new(args).map_err(inspect_error)?,
         )
         .map_err(|e| Error::native(Stage::Execute, e))?;
         return with_dataset(proxy, Stage::CloseSource, |ds| {
@@ -226,7 +229,7 @@ fn refresh_band(
     let proxy = translate(
         input,
         &ffi::path_to_c_string(&vrt).map_err(inspect_error)?,
-        Some(opts),
+        opts,
     )
     .map_err(|e| Error::native(Stage::Execute, e))?;
     with_dataset(proxy, Stage::CloseOutput, |_| Ok(()))?;

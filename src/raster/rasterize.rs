@@ -1,5 +1,4 @@
 use super::{
-    DataType,
     execute::Job,
     options::{self, common, debug_builder, numbers, pair},
 };
@@ -9,6 +8,7 @@ use crate::{
     operation::{Control, Error, Report, Result},
     vector::SqlDialect,
 };
+use gdal::raster::GdalDataType;
 use std::path::Path;
 
 /// Burn vector features into a new raster (GTiff). Requires size or resolution.
@@ -25,7 +25,7 @@ pub struct Rasterize {
     resolution: Option<(f64, f64)>,
     bounds: Option<[f64; 4]>,
     srs: Option<String>,
-    data_type: Option<DataType>,
+    data_type: Option<GdalDataType>,
     nodata: Option<f64>,
     initial: Option<f64>,
     all_touched: bool,
@@ -104,7 +104,7 @@ impl Rasterize {
         self
     }
     /// Set output pixel type (GDAL defaults to Float64 or appropriate Int64).
-    pub fn data_type(mut self, value: DataType) -> Self {
+    pub fn data_type(mut self, value: GdalDataType) -> Self {
         self.data_type = Some(value);
         self
     }
@@ -224,7 +224,7 @@ impl Rasterize {
         self.job
             .run(Kind::Vector, false, control, move |prepared, progress| {
                 if let Some(srs) = &self.srs {
-                    options::srs(srs)?;
+                    options::parse_srs(srs)?;
                 }
                 prepared.utility(utility::Kind::Rasterize, &args, None, progress)
             })

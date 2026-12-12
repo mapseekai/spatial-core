@@ -2,22 +2,22 @@ use super::{Error, Result};
 
 pub(super) fn literal(value: &str) -> Result<String> {
     if value.contains('\0') {
-        return Err(Error::InvalidInput("SQL values cannot contain NUL"));
+        return Err(Error::invalid_input("SQL values cannot contain NUL"));
     }
     Ok(format!("'{}'", value.replace('\'', "''")))
 }
 
 pub(super) fn identifier(value: &str) -> Result<String> {
     if value.is_empty() || value.contains('\0') {
-        return Err(Error::InvalidInput("empty identifier or embedded NUL"));
+        return Err(Error::invalid_input("empty identifier or embedded NUL"));
     }
     Ok(format!("\"{}\"", value.replace('"', "\"\"")))
 }
 
 pub(super) fn path_text(path: &std::path::Path) -> Result<&str> {
-    path.to_str().ok_or(Error::InvalidInput(
-        "DuckDB requires a UTF-8 path; lossy conversion is not allowed",
-    ))
+    path.to_str().ok_or_else(|| {
+        Error::invalid_input("DuckDB requires a UTF-8 path; lossy conversion is not allowed")
+    })
 }
 
 #[cfg(test)]
@@ -38,9 +38,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn non_utf8_paths_are_rejected_without_lossy_conversion() {
+        use crate::control::{ErrorCategory, SpatialError};
         use std::os::unix::ffi::OsStringExt;
         let path =
             std::path::PathBuf::from(std::ffi::OsString::from_vec(b"file-\xff.parquet".to_vec()));
-        assert!(matches!(path_text(&path), Err(Error::InvalidInput(_))));
+        assert_eq!(
+            path_text(&path).unwrap_err().category(),
+            ErrorCategory::InvalidInput
+        );
     }
 }

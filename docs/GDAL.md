@@ -56,9 +56,23 @@
 
 ### 显式关闭、诊断与错误
 
-- 所有写操作在返回 `Ok(Report)` 前必须完成显式 `GDALClose` 并检查返回值与本次调用的 CPL 错误状态，不以 `Drop` 或 `fraction == 1.0` 作为持久化依据。查询操作返回 `Outcome<T>`（`value()`、`report()`、`into_parts()`），不返回借用原生句柄的对象。
-- `Report` 与 `Error` 保留最多 **64 条**、每条最多 **4 KiB** 的 GDAL 诊断及截断标记，并独立记录是否观察到 `CE_Failure`。
-- `operation::Error::kind()`（`ErrorKind`）区分 `InvalidArgument`、`Unsupported`、`OutputExists`、`LayerExists`、`LayerNotFound`、`Open`、`Translate`、`Processing`、`Close`、`Cancelled`、`CallbackPanicked`。每个错误携带执行阶段、`OutputState`（`NotModified` / `MayHaveChanged`）以及分别保留的输出/输入关闭错误，主错误不会被清理错误覆盖，并实现 `control::SpatialError`。
+导入 `spatial_core::control::SpatialError` 后，可用 `category()`、`is_cancelled()`、`has_cleanup_failure()` 和 `is_outcome_unknown()` 判断主错误与清理结果。GDAL 操作可再用 `stage()` 定位执行阶段，或用 `is_invalid_argument()`、`is_unsupported()`、`output_exists()`、`is_callback_panicked()` 等方法细分错误。配置错误提供 `is_invalid_option()`、`is_embedded_nul()`、`is_file_probe()` 和 `is_gdal()`。要查看失败位置，在进程启动前设置 `RUST_LIB_BACKTRACE=1`，再读取错误的 `backtrace()`。
+
+低层 `raster::convert` 的八个函数统一返回 `operation::Result`。传入的源和原地写入的目标始终由调用方管理。成功返回 `Dataset` 时，调用方应先关闭输出，再关闭源。失败时库会关闭自己创建的输出，`cleanup_errors()` 单独保留关闭失败。进度回调返回 `false` 表示取消，回调 panic 可单独判断。低层接口保留 CPL 错误编号并隐藏敏感诊断文本。算法只返回失败状态而没有原生诊断时，错误中保留操作名和状态码。
+
+```rust
+use std::error::Error as _;
+use gdal::errors::GdalError;
+use spatial_core::operation::Error;
+
+fn native_cause(error: &Error) -> Option<&GdalError> {
+    error.source()?.downcast_ref::<GdalError>()
+}
+```
+
+- 写入 Builder 在返回 `Ok(Report)` 前显式调用 `GDALClose` 并检查返回值与本次调用的 CPL 错误状态。进度达到 100% 时，关闭仍可能失败。查询操作返回 `Outcome<T>`（`value()`、`report()`、`into_parts()`），不返回借用原生句柄的对象。
+- `Report` 与 `Error` 保留最多 **64 条** GDAL 诊断，每条最多 **4 KiB**。如果前 64 条全是警告，首条失败会替换最后一条警告。丢弃条目或截短文本时，`diagnostics_truncated()` 返回 `true`。
+- `operation::Error` 携带执行阶段、`OutputState`（`NotModified` / `MayHaveChanged`）以及分别保留的输出和输入关闭错误。清理失败时仍可查询主错误。
 
 ### 输出与别名保护
 
@@ -150,4 +164,4 @@
 | `CleanCoverage` | >= 3.12 | GEOS >= 3.14 |
 | GeoParquet 矢量导出 | >= 3.7 | GDAL Parquet 驱动 |
 
-低版本构建仍保留高版本 Builder 类型，执行时在准备阶段返回 `ErrorKind::Unsupported`。当前依赖的 `gdal 0.19` 绑定不兼容 GDAL 3.13.3 的 C API 变更；macOS 与 Parquet CI 固定使用 GDAL 3.12.2，详见 [TESTING.md](TESTING.md)。
+低版本构建仍保留高版本 Builder 类型，执行时可用 `error.is_unsupported()` 判断能力缺失。当前依赖的 `gdal 0.19` 绑定不兼容 GDAL 3.13.3 的 C API 变更；macOS 与 Parquet CI 固定使用 GDAL 3.12.2，详见 [TESTING.md](TESTING.md)。

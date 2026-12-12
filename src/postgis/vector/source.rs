@@ -86,29 +86,29 @@ pub(crate) struct SourceInfo {
 }
 
 fn input(message: &str) -> PostGisError {
-    PostGisError::InvalidInput(message.into())
+    PostGisError::invalid_input(message.into())
 }
 
 pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> SourceStream<SourceInfo> {
     SourceStream::start(options.limits, move |metadata, sender| {
         let _scope = source.options.enter();
         let dataset = open_dataset(&source.path, &source.open_options)
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
         let mut layer = checked_gdal_call(|| match &source.layer {
             Some(LayerSelector::Name(name)) => dataset.layer_by_name(name),
             Some(LayerSelector::Index(index)) => dataset.layer(*index),
             None => dataset.layer(0),
         })
-        .map_err(|e| PostGisError::source(0, e))?
-        .map_err(|e| PostGisError::source(0, e))?;
+        .map_err(|e| PostGisError::from_source(0, e))?
+        .map_err(|e| PostGisError::from_source(0, e))?;
         if source.layer.is_none() && dataset.layer_count() != 1 {
             return Err(input("a multi-layer source requires an explicit layer"));
         }
         let has_multiple_geometries =
             checked_gdal_call(|| layer.defn().geom_fields().nth(1).is_some())
-                .map_err(|e| PostGisError::source(0, e))?;
+                .map_err(|e| PostGisError::from_source(0, e))?;
         if has_multiple_geometries {
-            return Err(PostGisError::Unsupported(
+            return Err(PostGisError::unsupported(
                 "source layer has multiple geometry fields. Project the desired geometry field before writing".into(),
             ));
         }
@@ -136,7 +136,7 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
             return Err(input("invalid target SRID"));
         }
         let mut target_crs =
-            SpatialRef::from_epsg(srid as u32).map_err(|e| PostGisError::source(0, e))?;
+            SpatialRef::from_epsg(srid as u32).map_err(|e| PostGisError::from_source(0, e))?;
         source_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
         target_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
         if explicit_srid.is_none() && source_crs != target_crs {
@@ -145,7 +145,7 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
             ));
         }
         let transform = CoordTransform::new(&source_crs, &target_crs)
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
         let shapefile = dataset.driver().short_name() == "ESRI Shapefile";
         let declared = layer.defn().geometry_type();
         let normalized = normalize_kind(declared, shapefile);
@@ -197,29 +197,29 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
         let field_count = i16::try_from(schema.columns.len() + 1)
             .map_err(|_| input("too many columns for PostgreSQL binary COPY"))?;
         let total = checked_gdal_call(|| layer.try_feature_count())
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
         metadata
             .send(SourceInfo {
                 schema: schema.clone(),
                 total,
             })
-            .map_err(|_| PostGisError::Cancelled)?;
+            .map_err(|_| PostGisError::cancelled())?;
         sender.validate_srid()?;
         let mut features =
-            checked_gdal_call(|| layer.features()).map_err(|e| PostGisError::source(0, e))?;
+            checked_gdal_call(|| layer.features()).map_err(|e| PostGisError::from_source(0, e))?;
         let mut record = 0;
         loop {
             if sender.cancellation().is_cancelled() {
-                return Err(PostGisError::Cancelled);
+                return Err(PostGisError::cancelled());
             }
             let Some(feature) = checked_gdal_call(|| features.next())
-                .map_err(|e| PostGisError::source(record + 1, e))?
+                .map_err(|e| PostGisError::from_source(record + 1, e))?
             else {
                 break;
             };
             record += 1;
             if 2 > options.limits.max_record_bytes {
-                return Err(PostGisError::ResourceLimit(
+                return Err(PostGisError::resource_limit(
                     "encoded attributes exceed record budget".into(),
                 ));
             }
@@ -228,7 +228,7 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
             for (column, source_index) in schema.columns.iter().zip(&mapping) {
                 let value = match source_index {
                     Some(index) => read_value(&feature, *index, fields[*index].1)
-                        .map_err(|e| PostGisError::source(record, e))?,
+                        .map_err(|e| PostGisError::from_source(record, e))?,
                     None => None,
                 };
                 copy::push_field(&mut row, value, column, options.limits.max_record_bytes)?;
@@ -248,36 +248,36 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
                     } else {
                         geometry
                             .transform(&transform)
-                            .map_err(|e| PostGisError::source(record, e))?
+                            .map_err(|e| PostGisError::from_source(record, e))?
                     };
                     let normalized_kind = normalize_kind(transformed.geometry_type(), shapefile);
                     let transformed = if normalized_kind != transformed.geometry_type() {
                         let mut multi = gdal::vector::Geometry::empty(normalized_kind)
-                            .map_err(|e| PostGisError::source(record, e))?;
+                            .map_err(|e| PostGisError::from_source(record, e))?;
                         multi
                             .add_geometry(transformed)
-                            .map_err(|e| PostGisError::source(record, e))?;
+                            .map_err(|e| PostGisError::from_source(record, e))?;
                         multi
                     } else {
                         transformed
                     };
                     let wkb = transformed
                         .wkb()
-                        .map_err(|e| PostGisError::source(record, e))?;
+                        .map_err(|e| PostGisError::from_source(record, e))?;
                     if wkb
                         .len()
                         .checked_add(4)
                         .and_then(|n| n.checked_add(row.len()))
                         .is_none_or(|n| n > options.limits.max_record_bytes)
                     {
-                        return Err(PostGisError::ResourceLimit(
+                        return Err(PostGisError::resource_limit(
                             "encoded geometry exceeds record budget".into(),
                         ));
                     }
                     let encoded = ewkb::encode(&wkb, &schema.geometry)?;
                     copy::push_bytes_field(&mut row, &encoded, options.limits.max_record_bytes)
                         .map_err(|_| {
-                            PostGisError::ResourceLimit(
+                            PostGisError::resource_limit(
                                 "encoded geometry exceeds record budget".into(),
                             )
                         })?;
@@ -298,7 +298,7 @@ fn field_type(kind: OGRFieldType::Type) -> Result<PostgresType> {
         OGRFieldType::OFTDate => Ok(PostgresType::Date),
         OGRFieldType::OFTIntegerList => Ok(PostgresType::IntegerArray),
         // OGR DateTime may have an unknown timezone. Explicit text contracts avoid guessing.
-        other => Err(PostGisError::Unsupported(format!("OGR field type {other}"))),
+        other => Err(PostGisError::unsupported(format!("OGR field type {other}"))),
     }
 }
 
@@ -311,7 +311,7 @@ fn geometry_schema(kind: OGRwkbGeometryType::Type) -> Result<(GeometryKind, Coor
         5 => GeometryKind::MultiLineString,
         6 => GeometryKind::MultiPolygon,
         _ => {
-            return Err(PostGisError::Unsupported(
+            return Err(PostGisError::unsupported(
                 "geometry family needs an explicit supported schema".into(),
             ));
         }

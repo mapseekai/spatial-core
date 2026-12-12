@@ -2,6 +2,7 @@
 //!
 //! Use this module's top-level builders and [`DemMode`] for typed operations,
 //! [`convert`] for low-level operations on GDAL handles, and [`tiling`] for windows.
+//! Pixel types use [`gdal::raster::GdalDataType`] directly.
 //! Callback payloads are defined by [`crate::operation::Progress`].
 
 pub mod convert;
@@ -38,7 +39,7 @@ pub use info::{
     StatisticsOrigin,
 };
 pub use native::{NativeBuildVrt, NativeDem, NativeRasterize, NativeTranslate, NativeWarp};
-pub use options::{Connectivity, DataType, Mask, Resampling};
+pub use options::{Connectivity, Mask, Resampling};
 pub use overviews::{BuildOverviews, ClearOverviews, OverviewStorage, RefreshOverviews};
 pub use pixel_info::{BandSample, PixelInfo, PixelSample, SampleLocation};
 pub use polygonize::Polygonize;

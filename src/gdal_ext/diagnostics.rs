@@ -84,12 +84,16 @@ unsafe extern "C" fn collect(class: gdal_sys::CPLErr::Type, number: i32, message
         // SAFETY: Diagnostics owns the stable allocation until this handler is popped.
         let captured = unsafe { &*data };
         let mut captured = captured.lock().unwrap_or_else(|e| e.into_inner());
-        if class >= gdal_sys::CPLErr::CE_Failure {
+        let first_failure = severity != Severity::Warning && captured.failures == 0;
+        if severity != Severity::Warning {
             captured.failures = captured.failures.saturating_add(1);
         }
         if captured.report.diagnostics.len() == MAX_ENTRIES {
             captured.report.diagnostics_truncated = true;
-            return;
+            if !first_failure {
+                return;
+            }
+            captured.report.diagnostics.pop();
         }
         // SAFETY: a non-null CPL message is NUL-terminated and live during the callback.
         let bytes = if message.is_null() {
@@ -203,15 +207,21 @@ mod tests {
                 c"failure after capacity".as_ptr(),
             )
         };
-        assert_eq!(guard.failures(), 1);
+        // SAFETY: the static format has no arguments.
+        unsafe { gdal_sys::CPLError(gdal_sys::CPLErr::CE_Failure, 3, c"later failure".as_ptr()) };
+        assert_eq!(guard.failures(), 2);
         let report = guard.take_report();
         assert_eq!(report.diagnostics().len(), 64);
         assert!(report.diagnostics_truncated());
+        let (failure, warnings) = report.diagnostics().split_last().unwrap();
+        assert_eq!(failure.severity, Severity::Failure);
+        assert_eq!(failure.number, 2);
+        assert_eq!(failure.message, "failure after capacity");
+        assert!(!failure.truncated);
         assert!(
-            report
-                .diagnostics()
+            warnings
                 .iter()
-                .all(|d| d.message.len() <= 4096 && d.truncated)
+                .all(|d| d.severity == Severity::Warning && d.message.len() <= 4096 && d.truncated)
         );
     }
 

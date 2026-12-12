@@ -69,7 +69,7 @@ pub async fn read_metadata(
         let columns = client.query("SELECT a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),NOT a.attnotnull,a.attidentity::text FROM pg_catalog.pg_attribute a WHERE a.attrelid=pg_catalog.to_regclass($1) AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum", &[&table.sql()]).await.map_err(database)?
             .into_iter().map(|r| DatabaseColumn { name: r.get(0), data_type: r.get(1), nullable: r.get(2), identity: r.get(3) }).collect();
         let row = client.query_opt(&format!("SELECT a.atttypmod,{}(a.atttypmod),{}(a.atttypmod),{}(a.atttypmod) FROM pg_catalog.pg_attribute a WHERE a.attrelid=pg_catalog.to_regclass($1) AND a.attname=$2 AND NOT a.attisdropped AND a.atttypid=pg_catalog.to_regtype($3)", caps.geometry_function("postgis_typmod_type"), caps.geometry_function("postgis_typmod_srid"), caps.geometry_function("postgis_typmod_dims")), &[&table.sql(), &geometry.as_str(), &caps.geometry_function("geometry")]).await.map_err(database)?
-            .ok_or_else(|| PostGisError::SchemaMismatch("geometry column was not found".into()))?;
+            .ok_or_else(|| PostGisError::schema_mismatch("geometry column was not found".into()))?;
         let constrained = row.get::<_, i32>(0) >= 0;
         let count = client.query_one(&format!("SELECT count(*) FROM {}", table.sql()), &[]).await.map_err(database)?.get::<_, i64>(0);
         let extent = client.query_one(&extent_sql(table, geometry, &caps), &[]).await.map_err(database)?;

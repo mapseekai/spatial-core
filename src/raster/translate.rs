@@ -1,5 +1,5 @@
 use super::{
-    DataType, Resampling,
+    Resampling,
     execute::Job,
     options::{self, common, debug_builder, numbers, pair},
 };
@@ -8,6 +8,7 @@ use crate::{
     gdal_ext::raster::utility,
     operation::{Control, Error, Report, Result},
 };
+use gdal::raster::GdalDataType;
 use std::path::Path;
 
 /// Convert a raster into a new local dataset (GTiff by default).
@@ -23,7 +24,7 @@ use std::path::Path;
 pub struct Translate {
     job: Job,
     bands: Option<Vec<usize>>,
-    data_type: Option<DataType>,
+    data_type: Option<GdalDataType>,
     size: Option<(u32, u32)>,
     window: Option<[u32; 4]>,
     resampling: Resampling,
@@ -54,7 +55,7 @@ impl Translate {
         self
     }
     /// Convert pixel values to a GDAL data type.
-    pub fn data_type(mut self, data_type: DataType) -> Self {
+    pub fn data_type(mut self, data_type: GdalDataType) -> Self {
         self.data_type = Some(data_type);
         self
     }
@@ -154,7 +155,7 @@ impl Translate {
         self.job
             .run(Kind::Raster, false, control, move |prepared, progress| {
                 if let Some(srs) = &self.srs {
-                    options::srs(srs)?;
+                    options::parse_srs(srs)?;
                 }
                 if let Some(bands) = self.bands {
                     for index in bands {
@@ -186,7 +187,7 @@ mod tests {
         fixture(&src, 3, 2, &[1u8, 2, 3, 4, 5, 6])?;
         let _ = Translate::new(&src, &out)
             .source_window(1, 0, 2, 2)
-            .data_type(DataType::Float32)
+            .data_type(GdalDataType::Float32)
             .nodata(-9999.)
             .creation_option("COMPRESS", "DEFLATE")
             .run()?;
@@ -194,7 +195,7 @@ mod tests {
         let ds = gdal::Dataset::open(&out)?;
         assert_eq!(ds.geo_transform()?, [1., 1., 0., 2., 0., -1.]);
         assert_eq!(ds.spatial_ref()?.auth_code()?, 4326);
-        assert_eq!(ds.rasterband(1)?.band_type(), DataType::Float32);
+        assert_eq!(ds.rasterband(1)?.band_type(), GdalDataType::Float32);
         assert_eq!(ds.rasterband(1)?.no_data_value(), Some(-9999.));
         ds.close()?;
         assert_eq!(

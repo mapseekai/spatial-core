@@ -86,14 +86,33 @@ pub(super) fn plan(
         "{{{}}}",
         vec![outdb.to_string(); info.schema.bands.len()].join(",")
     );
-    let catalog = caps.raster_function("raster_columns")?;
+    // raster_columns can deparse unrelated constraints while their tables are dropped.
     let check = FinalSql::Check {
-        sql: format!(
-            "SELECT EXISTS(SELECT 1 FROM {catalog} WHERE r_table_schema=$1 AND r_table_name=$2 AND r_raster_column=$3 AND srid=$4::text::integer AND num_bands=$5::text::integer AND pixel_types=$6::text::text[] AND cardinality(nodata_values)=$5::text::integer AND out_db=$7::text::boolean[] AND scale_x IS NOT NULL AND scale_y IS NOT NULL AND same_alignment AND extent IS NOT NULL AND (NOT $8::text::boolean OR (blocksize_x=$9::text::integer AND blocksize_y=$10::text::integer)))"
-        ),
+        sql: r"WITH checks AS MATERIALIZED (
+                 SELECT pg_catalog.pg_get_expr(c.conbin, c.conrelid, true) AS expr
+                 FROM pg_catalog.pg_constraint c
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
+                 WHERE c.conrelid = $1::text::regclass AND c.contype = 'c' AND a.attname = $2::text::name
+             )
+             SELECT COALESCE(
+                 bool_or(expr = format('st_srid(%I) = %s', $2, $3::text))
+                 AND bool_or(expr = format('st_numbands(%I) = %s', $2, $4::text))
+                 AND bool_or(expr = format('_raster_constraint_pixel_types(%I) = %L::text[]', $2, $5::text::text[]))
+                 AND bool_or(expr = format('_raster_constraint_out_db(%I) = %L::boolean[]', $2, $6::text::boolean[]))
+                 AND bool_or(starts_with(expr, format('_raster_constraint_nodata_values(%I) = ', $2))
+                     AND cardinality(substring(expr FROM E'''([^'']*)''::numeric\\[\\]$')::numeric[]) = $4::text::integer)
+                 AND bool_or(strpos(expr, format('st_scalex(%I)', $2)) > 0 AND expr LIKE '% = %')
+                 AND bool_or(strpos(expr, format('st_scaley(%I)', $2)) > 0 AND expr LIKE '% = %')
+                 AND bool_or(starts_with(expr, format('st_samealignment(%I, ', $2)))
+                 AND bool_or(starts_with(expr, format('st_envelope(%I) @ ', $2)))
+                 AND (NOT $7::text::boolean OR (
+                     bool_or(expr = format('st_width(%I) = %s', $2, $8::text))
+                     AND bool_or(expr = format('st_height(%I) = %s', $2, $9::text))
+                 )), false)
+             FROM checks"
+            .into(),
         parameters: vec![
-            table.schema().into(),
-            table.table().into(),
+            table.sql(),
             info.schema.raster.as_str().into(),
             info.schema.srid.to_string(),
             info.schema.bands.len().to_string(),
@@ -104,7 +123,7 @@ pub(super) fn plan(
             info.tile_size.1.to_string(),
         ],
     };
-    // raster_columns rounds scale/NoData; validate full precision on the stored raster headers.
+    // PostGIS rounds scale and NoData in its catalog. Check the full precision in stored headers.
     let values = FinalSql::Check {
         sql: format!(
             "SELECT NOT EXISTS(SELECT 1 FROM {} WHERE {}({raster}) IS DISTINCT FROM $1::text::float8 OR {}({raster}) IS DISTINCT FROM $2::text::float8 OR ARRAY(SELECT {}({raster},b) FROM generate_series(1,{}({raster})) b) IS DISTINCT FROM $3::text::float8[] OR {}({raster}) IS DISTINCT FROM $4::text::integer OR {}({raster}) IS DISTINCT FROM $5::text::float8 OR {}({raster}) IS DISTINCT FROM $6::text::float8 OR ARRAY(SELECT {}({raster},b) FROM generate_series(1,{}({raster})) b) IS DISTINCT FROM $7::text::text[] OR ARRAY(SELECT {}({raster},b) IS NOT NULL FROM generate_series(1,{}({raster})) b) IS DISTINCT FROM $8::text::boolean[])",

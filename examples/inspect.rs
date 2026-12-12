@@ -1,6 +1,8 @@
 //! Print raster or vector metadata for a local dataset.
 
+use gdal::raster::GdalDataType;
 use spatial_core::{
+    operation::ScanMode,
     raster::{self, HistogramOptions, SampleLocation, StatisticsMode},
     vector,
 };
@@ -27,8 +29,8 @@ fn main() -> anyhow::Result<()> {
             "vector" => println!(
                 "{:#?}",
                 vector::Info::new(input)
-                    .feature_count(vector::ScanMode::Exact)
-                    .extent(vector::ScanMode::Exact)
+                    .feature_count(ScanMode::Exact)
+                    .extent(ScanMode::Exact)
                     .run()?
                     .value()
             ),
@@ -52,6 +54,7 @@ fn main() -> anyhow::Result<()> {
         .statistics(StatisticsMode::Exact)
         .histogram(HistogramOptions::new(0.5, 4.5, 4))
         .run()?;
+    assert_eq!(result.value().bands[0].data_type, GdalDataType::UInt8);
     assert_eq!(
         result.value().bands[0].histogram.as_ref().unwrap().counts,
         [1, 1, 1, 1]

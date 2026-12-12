@@ -1,4 +1,4 @@
-use super::{DataType, PixelValue, options, value};
+use super::{PixelValue, options, value};
 use crate::{
     config::gdal::GdalOptions,
     dataset::{Kind, Source},
@@ -9,7 +9,11 @@ use crate::{
     },
     operation::{Control, Error, Outcome, Result, Stage},
 };
-use gdal::{Dataset, DriverManager, Metadata, cpl::CslStringList, raster::RasterBand};
+use gdal::{
+    Dataset, DriverManager, Metadata,
+    cpl::CslStringList,
+    raster::{GdalDataType, RasterBand},
+};
 use std::collections::BTreeMap;
 
 /// How band statistics are obtained.
@@ -112,7 +116,7 @@ pub struct BandInfo {
     /// One-based index.
     pub index: usize,
     /// Native pixel type.
-    pub data_type: DataType,
+    pub data_type: GdalDataType,
     /// Native block size in pixels.
     pub block_size: (usize, usize),
     /// Exact NoData representation when the driver supplies one.
@@ -232,31 +236,48 @@ impl Info {
             self.config,
             control,
             |input, progress| {
-                let bands = self
-                    .bands
-                    .unwrap_or_else(|| (1..=input.raster_count()).collect());
-                for &index in &bands {
-                    options::source_band(input, index)?;
+                let count = input.raster_count();
+                if let Some(selected) = &self.bands {
+                    for &index in selected {
+                        options::check_band_range(index, count)?;
+                    }
                 }
+                let total = self.bands.as_ref().map_or(count, Vec::len);
+                let bands = (0..total).map(|position| {
+                    self.bands
+                        .as_ref()
+                        .map_or(position + 1, |indices| indices[position])
+                });
                 let computed = self.histogram.is_some()
                     || matches!(
                         self.statistics,
                         Some(StatisticsMode::Exact | StatisticsMode::Approximate)
                     );
-                let view = if computed && !bands.is_empty() {
-                    Some(statistics_view(input, &bands)?)
+                let view = if computed && total > 0 {
+                    Some(statistics_view(input, bands.clone())?)
                 } else {
+                    // A statistics view already opens every source band before the first callback.
+                    if progress.native_callback().is_some() {
+                        for index in bands.clone() {
+                            input.rasterband(index).map_err(inspect_error)?;
+                        }
+                    }
                     None
                 };
                 let result = (|| {
-                    let mut result = Vec::with_capacity(bands.len());
-                    for (position, &index) in bands.iter().enumerate() {
+                    let mut result = Vec::with_capacity(total);
+                    for (position, index) in bands.enumerate() {
                         query::pulse(
                             progress,
-                            position as f64 / bands.len().max(1) as f64,
+                            position as f64 / total as f64,
                             c"inspecting raster",
                         )?;
-                        let band = options::source_band(input, index)?;
+                        let band = input.rasterband(index).map_err(inspect_error)?;
+                        let virtual_band = view
+                            .as_ref()
+                            .map(|dataset| dataset.rasterband(position + 1))
+                            .transpose()
+                            .map_err(inspect_error)?;
                         let overview_count = band.overview_count().map_err(inspect_error)?;
                         let overviews = (0..overview_count)
                             .map(|i| {
@@ -282,11 +303,7 @@ impl Info {
                                     },
                                 }),
                             Some(mode) => {
-                                let virtual_band = view
-                                    .as_ref()
-                                    .expect("statistics view")
-                                    .rasterband(position + 1)
-                                    .map_err(inspect_error)?;
+                                let virtual_band = virtual_band.as_ref().expect("statistics view");
                                 let mut values = [0.0; 4];
                                 // SAFETY: the view band, output scalars and callback state are live for this call.
                                 let status = checked_gdal_call(|| unsafe {
@@ -320,11 +337,7 @@ impl Info {
                             }
                         };
                         let histogram = if let Some(options) = &self.histogram {
-                            let virtual_band = view
-                                .as_ref()
-                                .expect("histogram view")
-                                .rasterband(position + 1)
-                                .map_err(inspect_error)?;
+                            let virtual_band = virtual_band.as_ref().expect("histogram view");
                             let mut counts = vec![0u64; options.buckets];
                             // SAFETY: count capacity matches the validated bucket count; all handles are live.
                             let status = checked_gdal_call(|| unsafe {
@@ -409,7 +422,7 @@ impl Info {
 }
 // Use one live source per derived band: GDAL sees the original composition and cannot
 // delegate statistics or cache writes to the inspected dataset.
-fn statistics_view(input: &Dataset, bands: &[usize]) -> Result<Dataset> {
+fn statistics_view(input: &Dataset, bands: impl Iterator<Item = usize>) -> Result<Dataset> {
     let (width, height) = input.raster_size();
     let view = DriverManager::get_driver_by_name("VRT")
         .and_then(|driver| driver.create_with_band_type::<u8, _>("", width, height, 0))
@@ -417,10 +430,13 @@ fn statistics_view(input: &Dataset, bands: &[usize]) -> Result<Dataset> {
     let options: CslStringList = ["subClass=VRTDerivedRasterBand", "PixelFunctionType=real"]
         .into_iter()
         .collect();
-    for (position, &index) in bands.iter().enumerate() {
-        let source = options::source_band(input, index)?;
+    for (position, index) in bands.enumerate() {
+        let source = input.rasterband(index).map_err(inspect_error)?;
         // The real pixel function can change wide-integer NoData membership.
-        if matches!(source.band_type(), DataType::Int64 | DataType::UInt64) {
+        if matches!(
+            source.band_type(),
+            GdalDataType::Int64 | GdalDataType::UInt64
+        ) {
             return Err(Error::unsupported(
                 "computed statistics/histograms on 64-bit integer bands require an explicit conversion; metadata, cached statistics and PixelInfo remain available",
             ));
@@ -439,7 +455,7 @@ fn statistics_view(input: &Dataset, bands: &[usize]) -> Result<Dataset> {
         }
         let mut dest = view.rasterband(position + 1).map_err(inspect_error)?;
         add_whole_source(&dest, &source)?;
-        if source.band_type() == DataType::UInt8
+        if source.band_type() == GdalDataType::UInt8
             && source
                 .metadata_domain("IMAGE_STRUCTURE")
                 .is_some_and(|entries| {
@@ -517,6 +533,60 @@ fn add_whole_source(dest: &RasterBand<'_>, source: &RasterBand<'_>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_is_validated_before_progress_and_preserves_duplicates() -> anyhow::Result<()> {
+        use crate::{control::SpatialError, operation::Progress};
+        use std::ops::ControlFlow;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("two.tif");
+        let dataset = DriverManager::get_driver_by_name("GTiff")?
+            .create_with_band_type::<u8, _>(&path, 2, 1, 2)?;
+        dataset.rasterband(1)?.fill(11., None)?;
+        dataset.rasterband(2)?.fill(22., None)?;
+        dataset.close()?;
+        let before = std::fs::read(&path)?;
+        let info = Info::new(&path);
+        for request in [
+            info.clone(),
+            info.clone().statistics(StatisticsMode::CachedOnly),
+            info.clone().statistics(StatisticsMode::Approximate),
+            info.clone().statistics(StatisticsMode::Exact),
+            info.statistics(StatisticsMode::Exact)
+                .histogram(HistogramOptions::new(0., 30., 3)),
+        ] {
+            for (bad, stage) in [(0, Stage::Prepare), (3, Stage::Inspect)] {
+                let mut calls = 0;
+                let mut stop = |_: &Progress| {
+                    calls += 1;
+                    ControlFlow::Break(())
+                };
+                let error = request
+                    .clone()
+                    .bands([1, 1, bad])
+                    .run_with(&mut Control::default().on_progress(&mut stop))
+                    .unwrap_err();
+                assert!(error.is_invalid_argument());
+                assert_eq!(error.stage(), stage);
+                assert_eq!(calls, 0);
+            }
+            let mut stop = |_: &Progress| ControlFlow::Break(());
+            let error = request
+                .clone()
+                .run_with(&mut Control::default().on_progress(&mut stop))
+                .unwrap_err();
+            assert!(error.is_cancelled());
+            assert!(request.clone().bands([]).run()?.value().bands.is_empty());
+            let result = request.bands([2, 1, 2]).run()?;
+            let bands = &result.value().bands;
+            assert_eq!(bands.iter().map(|b| b.index).collect::<Vec<_>>(), [2, 1, 2]);
+        }
+        assert_eq!(std::fs::read(&path)?, before);
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn statistics_read_composed_sources_in_selected_order_without_writes() -> anyhow::Result<()> {
         use super::super::test_support::fixture;

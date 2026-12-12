@@ -1,6 +1,6 @@
 use super::options::{Dimensions, TranslateOptions, WriteMode, validate_layer_name};
 use crate::dataset::{Source, local_name};
-use crate::gdal_ext::output::{absolute_output, check_vector_creation};
+use crate::gdal_ext::output::{AliasCheck, absolute_output, check_vector_creation};
 pub(crate) use crate::gdal_ext::output::{reject_alias, reject_dataset_alias};
 use crate::operation::{Error, ErrorKind, Result, Stage};
 use gdal::spatial_ref::{AxisMappingStrategy, SpatialRef};
@@ -22,6 +22,8 @@ pub(super) fn prepare(
     output: &Path,
     options: &TranslateOptions,
 ) -> Result<Target> {
+    let mut aliases = AliasCheck::try_new(output)?;
+    aliases.check_dataset(input)?;
     for clip in [&options.clip_source, &options.clip_destination]
         .into_iter()
         .flatten()
@@ -29,7 +31,7 @@ pub(super) fn prepare(
         clip.validate_geometry()?;
     }
     let path = absolute_output(output)?;
-    reject_alias(source, &path)?;
+    aliases.check_source_for_resolved_output(source, &path)?;
     let driver = if let Some(name) = &options.driver {
         Some(
             DriverManager::get_driver_by_name(name)

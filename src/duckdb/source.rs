@@ -103,7 +103,7 @@ impl VectorSource {
                     uri.strip_prefix(scheme)
                         .is_some_and(|tail| !tail.is_empty())
                 }) {
-                    return Err(Error::InvalidInput(
+                    return Err(Error::invalid_input(
                         "remote sources require an s3://, https:// or http:// URI",
                     ));
                 }
@@ -114,7 +114,7 @@ impl VectorSource {
             && !value.starts_with("https://")
             && value.contains(['*', '?', '[', ']'])
         {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "glob sources; register each concrete file explicitly",
             ));
         }
@@ -124,7 +124,7 @@ impl VectorSource {
                 || !self.open_options.is_empty()
                 || !self.sibling_files.is_empty())
         {
-            return Err(Error::InvalidInput(
+            return Err(Error::invalid_input(
                 "GDAL reader options cannot be used with GeoParquet",
             ));
         }
@@ -210,7 +210,7 @@ impl Session {
     ///
     /// # Errors
     /// Returns an error for an invalid name, an existing view, an unreadable source,
-    /// cancellation or an engine failure. [`Error::Rollback`] signals unconfirmed rollback.
+    /// cancellation or an engine failure. Check [`Error::rollback_error`] for an unconfirmed rollback.
     pub fn register(
         &mut self,
         name: &str,
@@ -242,19 +242,19 @@ impl Session {
                 transaction.set_drop_behavior(::duckdb::DropBehavior::Ignore);
                 Ok(metadata)
             }
-            Err(primary) => match transaction.rollback() {
-                Ok(()) => Err(primary),
-                Err(rollback) => Err(Error::Rollback {
-                    primary: Box::new(primary),
-                    rollback: Box::new(Error::engine("rollback source registration", rollback)),
-                }),
-            },
+            Err(primary) => {
+                match transaction.rollback() {
+                    Ok(()) => Err(primary),
+                    Err(rollback) => Err(primary
+                        .with_rollback(Error::engine("rollback source registration", rollback))),
+                }
+            }
         }
     }
 
     fn describe_source(&self, source: &VectorSource) -> Result<(String, VectorMetadata)> {
         if source.reader == Reader::Gdal && !self.gdal_read_supported {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "GDAL reads require the signed, patched Spatial extension; see docs/DUCKDB.md",
             ));
         }
@@ -279,26 +279,26 @@ impl Session {
                     )
                     .map_err(|e| Error::engine("GDAL metadata", e))?;
                 let data: Json = serde_json::from_str(&json)
-                    .map_err(|_| Error::Unsupported("invalid GDAL layer metadata"))?;
+                    .map_err(|_| Error::unsupported("invalid GDAL layer metadata"))?;
                 for layer in data
                     .as_array()
-                    .ok_or(Error::Unsupported("invalid GDAL layer metadata"))?
+                    .ok_or_else(|| Error::unsupported("invalid GDAL layer metadata"))?
                 {
                     layers.push(
                         layer["name"]
                             .as_str()
-                            .ok_or(Error::Unsupported("GDAL layer has no name"))?
+                            .ok_or_else(|| Error::unsupported("GDAL layer has no name"))?
                             .to_owned(),
                     );
                 }
                 selected_layer = Some(match &source.layer {
                     Some(layer) if layers.contains(layer) => layer.clone(),
                     Some(_) => {
-                        return Err(Error::InvalidInput("selected GDAL layer does not exist"));
+                        return Err(Error::invalid_input("selected GDAL layer does not exist"));
                     }
                     None if layers.len() == 1 => layers[0].clone(),
                     None => {
-                        return Err(Error::InvalidInput(
+                        return Err(Error::invalid_input(
                             "select exactly one GDAL layer explicitly",
                         ));
                     }
@@ -311,11 +311,11 @@ impl Session {
         if let Some(geo) = &geoparquet {
             for name in geo["columns"]
                 .as_object()
-                .ok_or(Error::Unsupported("missing GeoParquet columns"))?
+                .ok_or_else(|| Error::unsupported("missing GeoParquet columns"))?
                 .keys()
             {
                 if !geometry_columns.iter().any(|column| &column.name == name) {
-                    return Err(Error::Unsupported(
+                    return Err(Error::unsupported(
                         "GeoParquet geometry was not decoded as GEOMETRY",
                     ));
                 }
@@ -333,7 +333,7 @@ impl Session {
         ))
     }
 
-    pub(crate) fn parquet_metadata(&self, location: &str) -> Result<Json> {
+    fn parquet_metadata(&self, location: &str) -> Result<Json> {
         let json: String = self
             .connection
             .query_row(
@@ -343,7 +343,7 @@ impl Session {
             )
             .map_err(|e| Error::engine("GeoParquet metadata", e))?;
         let geo = serde_json::from_str(&json)
-            .map_err(|_| Error::Unsupported("invalid GeoParquet JSON metadata"))?;
+            .map_err(|_| Error::unsupported("invalid GeoParquet JSON metadata"))?;
         validate_geoparquet(&geo)?;
         let native_geometry: bool = self.connection.query_row(
             "SELECT count(*) > 0 FROM parquet_schema(?) WHERE logical_type LIKE 'GeometryType%' OR logical_type LIKE 'GeographyType%'",
@@ -351,7 +351,7 @@ impl Session {
         ).map_err(|e| Error::engine("GeoParquet physical schema", e))?;
         // shortcut: reject competing CRS authorities until native annotations are supported.
         if native_geometry {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "native Parquet geometry annotations are not supported by the WKB GeoParquet reader",
             ));
         }
@@ -359,7 +359,7 @@ impl Session {
     }
 }
 
-pub(crate) fn geometry_columns(schema: &SchemaRef) -> Result<Vec<GeometryColumn>> {
+pub(super) fn geometry_columns(schema: &SchemaRef) -> Result<Vec<GeometryColumn>> {
     schema
         .fields()
         .iter()
@@ -372,7 +372,7 @@ pub(crate) fn geometry_columns(schema: &SchemaRef) -> Result<Vec<GeometryColumn>
         .map(|field| {
             let metadata: Json = match field.metadata().get("ARROW:extension:metadata") {
                 Some(value) => serde_json::from_str(value)
-                    .map_err(|_| Error::Unsupported("invalid geometry CRS metadata"))?,
+                    .map_err(|_| Error::unsupported("invalid geometry CRS metadata"))?,
                 None => Json::Null,
             };
             Ok(GeometryColumn {
@@ -385,32 +385,32 @@ pub(crate) fn geometry_columns(schema: &SchemaRef) -> Result<Vec<GeometryColumn>
 
 fn validate_geoparquet(geo: &Json) -> Result<()> {
     if !geo["version"].as_str().is_some_and(|v| v.starts_with("1.")) {
-        return Err(Error::Unsupported(
+        return Err(Error::unsupported(
             "only GeoParquet 1.x metadata is supported",
         ));
     }
     let columns = geo["columns"]
         .as_object()
-        .ok_or(Error::Unsupported("missing GeoParquet columns"))?;
+        .ok_or_else(|| Error::unsupported("missing GeoParquet columns"))?;
     if !geo["primary_column"]
         .as_str()
         .is_some_and(|name| columns.contains_key(name))
     {
-        return Err(Error::Unsupported("invalid primary geometry column"));
+        return Err(Error::unsupported("invalid primary geometry column"));
     }
     for column in columns.values() {
         if column["encoding"] != "WKB" {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "only WKB GeoParquet encoding is supported",
             ));
         }
         if column.get("edges").is_some_and(|edges| edges != "planar") {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "spherical GeoParquet edges require an explicit interpretation",
             ));
         }
         if column.get("epoch").is_some_and(|epoch| !epoch.is_null()) {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "dynamic CRS coordinate epochs are not supported",
             ));
         }
@@ -419,7 +419,7 @@ fn validate_geoparquet(geo: &Json) -> Result<()> {
                 .iter()
                 .any(|kind| kind.as_str().is_some_and(|kind| kind.ends_with('M')))
         }) {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "M coordinates are not supported by GeoParquet 1.x",
             ));
         }
@@ -475,7 +475,9 @@ mod integration_tests {
     };
 
     use super::*;
-    use crate::duckdb::{HttpSecret, S3Secret, Value, session::test_session};
+    use crate::control::{ErrorCategory, SpatialError};
+    use crate::duckdb::{HttpSecret, S3Secret, session::test_session};
+    use ::duckdb::types::Value;
 
     fn fixtures(session: &mut Session, directory: &std::path::Path) {
         session.connection.execute_batch("CREATE TEMP TABLE fixture AS SELECT 1 AS id, 'POINT(120 30)'::GEOMETRY('EPSG:4326') AS geom").unwrap();
@@ -583,13 +585,16 @@ mod integration_tests {
         );
         // Capability gating rejects old extensions before touching the source.
         session.gdal_read_supported = false;
-        assert!(matches!(
-            session.inspect(
-                &VectorSource::local("missing.fgb", Reader::Gdal),
-                &Control::default()
-            ),
-            Err(Error::Unsupported(_))
-        ));
+        assert_eq!(
+            session
+                .inspect(
+                    &VectorSource::local("missing.fgb", Reader::Gdal),
+                    &Control::default()
+                )
+                .unwrap_err()
+                .category(),
+            ErrorCategory::Unsupported
+        );
         session.close().unwrap();
     }
 
@@ -951,15 +956,18 @@ mod integration_tests {
         let result = session
             .query(&sql, [])
             .for_each_batch(&Control::default(), |_| Ok(()));
-        let stage = match result {
-            Err(Error::Engine { stage, .. }) => stage,
-            other => panic!("{}: {other:?}", path.display()),
-        };
+        let stage = result
+            .as_ref()
+            .err()
+            .and_then(Error::stage)
+            .unwrap_or_else(|| panic!("{}: {result:?}", path.display()));
         let result = session
             .query(&sql, [])
             .write_geoparquet(output, &Control::default());
         assert!(
-            matches!(result, Err(Error::Engine { .. })),
+            result
+                .as_ref()
+                .is_err_and(|error| error.stage().is_some() && !error.has_cleanup_failure()),
             "{}: {result:?}",
             path.display()
         );
@@ -1525,13 +1533,16 @@ mod integration_tests {
         "COPY (SELECT 'POINT(1 2)'::GEOMETRY('EPSG:3857') AS geom) TO {} (FORMAT PARQUET, GEOPARQUET_VERSION 'NONE', KV_METADATA {{geo:{}}})",
         literal(path_text(&path).unwrap()).unwrap(), literal(&geo.to_string()).unwrap(),
     )).unwrap();
-        assert!(matches!(
-            session.inspect(
-                &VectorSource::local(&path, Reader::GeoParquet),
-                &Control::default()
-            ),
-            Err(Error::Unsupported(_))
-        ));
+        assert_eq!(
+            session
+                .inspect(
+                    &VectorSource::local(&path, Reader::GeoParquet),
+                    &Control::default()
+                )
+                .unwrap_err()
+                .category(),
+            ErrorCategory::Unsupported
+        );
         session.close().unwrap();
     }
 
@@ -1680,7 +1691,7 @@ mod integration_tests {
                 )
             });
             match result {
-                Err(Error::Cancelled) => {
+                Err(error) if error.is_cancelled() && !error.has_cleanup_failure() => {
                     cancelled += 1;
                     let count: u64 = session
                         .connection

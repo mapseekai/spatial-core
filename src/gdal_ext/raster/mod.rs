@@ -1,8 +1,4 @@
 pub mod translate;
-pub(crate) mod warp;
-
-pub mod dem;
-
 pub(crate) mod utility;
 
 pub(crate) fn mask_is_all_valid_or_band_nodata(

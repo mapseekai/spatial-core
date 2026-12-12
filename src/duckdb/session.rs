@@ -133,8 +133,8 @@ pub struct Capabilities {
 /// do not share a session concurrently. Results borrow it exclusively.
 pub struct Session {
     // Close the engine before deleting its spill and secret directories.
-    pub(crate) connection: Connection,
-    pub(crate) gdal_read_supported: bool,
+    pub(super) connection: Connection,
+    pub(super) gdal_read_supported: bool,
     scratch: tempfile::TempDir,
     next_secret: u64,
 }
@@ -157,7 +157,7 @@ impl Session {
     pub fn open(config: SessionConfig) -> Result<Self> {
         if config.threads == 0 || config.memory_limit_bytes == 0 || config.http_timeout_seconds == 0
         {
-            return Err(Error::InvalidInput(
+            return Err(Error::invalid_input(
                 "threads, memory and HTTP timeout must be positive",
             ));
         }
@@ -212,7 +212,7 @@ impl Session {
                 }
                 let file = extensions.join(format!("{extension}.duckdb_extension"));
                 if !file.is_file() {
-                    return Err(Error::InvalidInput(
+                    return Err(Error::invalid_input(
                         "preinstalled spatial/httpfs extension is missing",
                     ));
                 }
@@ -238,7 +238,7 @@ impl Session {
                     })
                     .map_err(|e| Error::engine("GDAL read contract", e))?;
             if config.spatial_public_key.is_some() && !gdal_read_supported {
-                return Err(Error::Unsupported(
+                return Err(Error::unsupported(
                     "patched Spatial GDAL read contract is missing",
                 ));
             }
@@ -305,7 +305,7 @@ impl Session {
     /// or an engine rejection. Credential setup errors omit native diagnostics.
     pub fn add_s3_secret(&mut self, secret: S3Secret) -> Result<()> {
         if secret.session_token.is_some() {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "S3 session tokens require a redirect policy unavailable in this httpfs version",
             ));
         }
@@ -314,7 +314,7 @@ impl Session {
             || secret.key_id.is_empty()
             || secret.secret.is_empty()
         {
-            return Err(Error::InvalidInput(
+            return Err(Error::invalid_input(
                 "S3 credentials require a nonempty s3:// scope and keys",
             ));
         }
@@ -349,22 +349,22 @@ impl Session {
         if !(secret.scope.starts_with("https://") || secret.scope.starts_with("http://"))
             || secret.headers.is_empty()
         {
-            return Err(Error::InvalidInput(
+            return Err(Error::invalid_input(
                 "HTTP credentials require a URL scope and headers",
             ));
         }
         let [(key, value)] = secret.headers.as_slice() else {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "only one Authorization header is supported",
             ));
         };
         if !key.eq_ignore_ascii_case("Authorization") {
-            return Err(Error::Unsupported(
+            return Err(Error::unsupported(
                 "custom HTTP headers require a redirect policy unavailable in this httpfs version",
             ));
         }
         if value.is_empty() || value.contains(['\r', '\n']) {
-            return Err(Error::InvalidInput("invalid HTTP header"));
+            return Err(Error::invalid_input("invalid HTTP header"));
         }
         self.create_secret(format!(
             "TYPE http, SCOPE {}, EXTRA_HTTP_HEADERS MAP(['Authorization'], [{}])",
@@ -390,6 +390,7 @@ impl Session {
     ///
     /// # Errors
     /// Returns an error if closing the connection or removing session scratch space fails.
+    /// [`Error::is_scratch_cleanup`] means the engine closed but its scratch directory remains.
     pub fn close(self) -> Result<()> {
         let Self {
             connection,
@@ -423,7 +424,7 @@ fn check_allocator_contract(connection: &Connection) -> Result<()> {
             })
             .map_err(|e| Error::engine("allocator contract", e))?
     {
-        return Err(Error::Unsupported(
+        return Err(Error::unsupported(
             "Debug DuckDB requires Spatial with allocator contract 1; rebuild and provision the patched extension",
         ));
     }
@@ -433,7 +434,7 @@ fn check_allocator_contract(connection: &Connection) -> Result<()> {
 fn credential_scope(scope: &str) -> Result<String> {
     let (_, tail) = scope
         .split_once("://")
-        .ok_or(Error::InvalidInput("invalid credential scope"))?;
+        .ok_or_else(|| Error::invalid_input("invalid credential scope"))?;
     let authority = tail.split('/').next().unwrap_or_default();
     if authority.is_empty()
         || authority.starts_with(':')
@@ -441,7 +442,7 @@ fn credential_scope(scope: &str) -> Result<String> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b".-_:[]".contains(&c))
     {
-        return Err(Error::InvalidInput(
+        return Err(Error::invalid_input(
             "credential scopes require an explicit host or bucket without userinfo",
         ));
     }
@@ -453,14 +454,11 @@ fn credential_scope(scope: &str) -> Result<String> {
     })
 }
 
-pub(crate) fn cleanup<T>(result: Result<T>, directory: tempfile::TempDir) -> Result<T> {
+fn cleanup<T>(result: Result<T>, directory: tempfile::TempDir) -> Result<T> {
     match (result, directory.close()) {
         (result, Ok(())) => result,
-        (Ok(_), Err(e)) => Err(Error::Io(e)),
-        (Err(primary), Err(cleanup)) => Err(Error::Cleanup {
-            primary: Box::new(primary),
-            cleanup,
-        }),
+        (Ok(_), Err(e)) => Err(Error::scratch_cleanup(e)),
+        (Err(primary), Err(cleanup)) => Err(primary.with_cleanup(cleanup)),
     }
 }
 
@@ -484,10 +482,52 @@ pub(super) fn test_session(directory: &std::path::Path) -> Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::{ErrorCategory, SpatialError};
+
+    #[test]
+    fn scratch_cleanup_is_distinct_from_execution_and_publication() -> anyhow::Result<()> {
+        use std::error::Error as _;
+
+        let root = tempfile::tempdir()?;
+        let dir = tempfile::tempdir_in(root.path())?;
+        let path = dir.path().to_owned();
+        assert_eq!(cleanup(Ok(17), dir)?, 17);
+        assert!(!path.try_exists()?);
+        let error =
+            cleanup::<()>(Err(Error::cancelled()), tempfile::tempdir_in(root.path())?).unwrap_err();
+        assert!(error.is_cancelled());
+        assert!(!error.has_cleanup_failure());
+        for (index, primary) in [Ok(()), Err(Error::cancelled())].into_iter().enumerate() {
+            let dir = tempfile::tempdir_in(root.path())?;
+            std::fs::rename(dir.path(), root.path().join(index.to_string()))?;
+            std::fs::write(dir.path(), b"not a directory")?;
+            let error = cleanup(primary, dir).unwrap_err();
+            assert!(error.has_cleanup_failure());
+            if index == 0 {
+                assert!(error.is_scratch_cleanup());
+                assert!(!error.is_published_cleanup());
+                assert_eq!(error.category(), ErrorCategory::Cleanup);
+                assert!(error.source().unwrap().is::<std::io::Error>());
+            } else {
+                assert!(error.cleanup_error().is_some());
+                assert!(!error.is_scratch_cleanup());
+                assert!(!error.is_published_cleanup());
+                assert!(error.is_cancelled());
+                assert!(error.primary().is_cancelled());
+                assert!(!error.primary().has_cleanup_failure());
+                assert!(error.source().unwrap().is::<Error>());
+            }
+        }
+        let io = Error::from(std::io::Error::other("read failed"));
+        assert_eq!(io.category(), ErrorCategory::Execution);
+        assert!(!io.has_cleanup_failure());
+        Ok(())
+    }
 
     #[test]
     fn debug_omits_sql_parameters_and_scratch_directory() -> anyhow::Result<()> {
-        use crate::duckdb::{Control, Value};
+        use crate::duckdb::Control;
+        use ::duckdb::types::Value;
 
         let mut session = Session {
             connection: Connection::open_in_memory()?,
@@ -582,9 +622,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut config = SessionConfig::new(directory.path(), directory.path());
         config.threads = 0;
-        assert!(matches!(Session::open(config), Err(Error::InvalidInput(_))));
+        let error = Session::open(config).unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::InvalidInput);
+        assert!(!error.has_cleanup_failure());
         let config = SessionConfig::new(directory.path(), directory.path());
-        assert!(matches!(Session::open(config), Err(Error::InvalidInput(_))));
+        let error = Session::open(config).unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::InvalidInput);
+        assert!(!error.has_cleanup_failure());
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
@@ -609,7 +653,7 @@ mod tests {
             }
             let result = check_allocator_contract(&connection);
             if debug_allocator && contract != Some(1) {
-                assert!(matches!(result, Err(Error::Unsupported(_))));
+                assert_eq!(result.unwrap_err().category(), ErrorCategory::Unsupported);
             } else {
                 result.unwrap();
             }
@@ -721,19 +765,22 @@ mod tests {
             );
         }
         for token in ["", "fixture-token"] {
-            assert!(matches!(
-                session.add_s3_secret(S3Secret {
-                    scope: "s3://bucket/".into(),
-                    key_id: "fixture".into(),
-                    secret: "fixture".into(),
-                    session_token: Some(token.into()),
-                    region: "us-east-1".into(),
-                    endpoint: None,
-                    path_style: false,
-                    use_ssl: true,
-                }),
-                Err(Error::Unsupported(_))
-            ));
+            assert_eq!(
+                session
+                    .add_s3_secret(S3Secret {
+                        scope: "s3://bucket/".into(),
+                        key_id: "fixture".into(),
+                        secret: "fixture".into(),
+                        session_token: Some(token.into()),
+                        region: "us-east-1".into(),
+                        endpoint: None,
+                        path_style: false,
+                        use_ssl: true,
+                    })
+                    .unwrap_err()
+                    .category(),
+                ErrorCategory::Unsupported
+            );
         }
         assert_eq!(session.next_secret, 0);
         session.close().unwrap();

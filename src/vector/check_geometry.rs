@@ -80,6 +80,7 @@ pub struct GeometryCheck {
 }
 impl GeometryCheck {
     /// True only when the completed selected scan found no rejected conditions.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.invalid == 0
     }

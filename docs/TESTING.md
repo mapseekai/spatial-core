@@ -130,7 +130,7 @@ cargo run --locked --example raster_analysis
 cargo run --locked --example vector_analysis
 ```
 
-部分示例支持传入真实本地文件（只读打开，输出写至临时目录，不修改原文件）：
+以下示例以只读方式打开本地输入。无参数运行 `vector_convert` 时，示例退出后会清理临时输出。指定 `NEW_OUTPUT` 时，请使用尚不存在的路径。示例退出后会保留该输出。
 
 ```sh
 cargo run --locked --example vector_convert -- INPUT NEW_OUTPUT DRIVER [LAYER]

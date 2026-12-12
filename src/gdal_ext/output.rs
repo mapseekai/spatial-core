@@ -74,6 +74,19 @@ impl AliasCheck {
         Ok(())
     }
 
+    pub(crate) fn check_source_for_resolved_output(
+        mut self,
+        source: &Source,
+        output: &Path,
+    ) -> Result<()> {
+        if self.output.as_os_str() != output.as_os_str() {
+            return reject_alias(source, output);
+        }
+        // Reuse only target identities. GDAL's file list may already include the source path.
+        self.inputs.clear();
+        self.check_source(source)
+    }
+
     pub(crate) fn check_path(&mut self, path: &Path) -> Result<()> {
         if !self.inputs.contains_key(path) {
             let input = FileIdentity::existing(path)?;
@@ -244,14 +257,20 @@ fn io_error(error: std::io::Error) -> Error {
     Error::invalid("cannot inspect local output").with_source(error)
 }
 
+fn require_absent(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(output_exists()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
 pub(crate) fn check_vector_creation(
     path: &Path,
     driver: &Driver,
     layer_count: usize,
 ) -> Result<()> {
-    if std::fs::symlink_metadata(path).is_ok() {
-        return Err(output_exists());
-    }
+    require_absent(path)?;
     if matches!(driver.short_name().as_str(), "MEM" | "Memory") {
         return Err(Error::unsupported(
             "typed local outputs require a persistent driver",
@@ -283,9 +302,7 @@ pub(crate) fn check_vector_creation(
             for suffix in ["-wal", "-shm", "-journal"] {
                 let mut companion = path.as_os_str().to_owned();
                 companion.push(suffix);
-                if std::fs::symlink_metadata(Path::new(&companion)).is_ok() {
-                    return Err(output_exists());
-                }
+                require_absent(Path::new(&companion))?;
             }
         }
         "ESRI Shapefile" => {
@@ -322,9 +339,7 @@ fn output_exists() -> Error {
 }
 
 pub(crate) fn check_raster_creation(path: &Path, driver: &Driver) -> Result<()> {
-    if std::fs::symlink_metadata(path).is_ok() {
-        return Err(output_exists());
-    }
+    require_absent(path)?;
     if matches!(driver.short_name().as_str(), "MEM" | "Memory") {
         return Err(Error::unsupported(
             "typed local outputs require a persistent driver",
@@ -350,9 +365,7 @@ pub(crate) fn check_raster_creation(path: &Path, driver: &Driver) -> Result<()> 
         ));
     }
     for companion in raster_companions(path, Some(&driver.short_name())) {
-        if std::fs::symlink_metadata(companion).is_ok() {
-            return Err(output_exists());
-        }
+        require_absent(&companion)?;
     }
     Ok(())
 }
@@ -395,6 +408,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn creation_reports_uninspectable_paths_before_writing() -> anyhow::Result<()> {
+        use std::{error::Error as _, io};
+
+        let file = tempfile::NamedTempFile::new()?;
+        let path = file.path().join("output");
+        for result in [
+            check_raster_creation(&path, &gdal::DriverManager::get_driver_by_name("GTiff")?),
+            check_vector_creation(
+                &path,
+                &gdal::DriverManager::get_driver_by_name("GeoJSON")?,
+                1,
+            ),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.stage(), Stage::Prepare);
+            assert_eq!(
+                error.output_state(),
+                crate::operation::OutputState::NotModified
+            );
+            let cause = error.source().and_then(|e| e.downcast_ref::<io::Error>());
+            assert_eq!(
+                cause.map(io::Error::kind),
+                Some(io::ErrorKind::NotADirectory)
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_companions_still_block_creation() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("output");
+        for suffix in [".ovr", "-wal"] {
+            std::os::unix::fs::symlink("missing", dir.path().join(format!("output{suffix}")))?;
+        }
+        let tif = gdal::DriverManager::get_driver_by_name("GTiff")?;
+        let gpkg = gdal::DriverManager::get_driver_by_name("GPKG")?;
+        assert_eq!(
+            check_raster_creation(&path, &tif).unwrap_err().kind(),
+            ErrorKind::OutputExists
+        );
+        assert_eq!(
+            check_vector_creation(&path, &gpkg, 1).unwrap_err().kind(),
+            ErrorKind::OutputExists
+        );
+        Ok(())
+    }
+
+    #[test]
     fn added_driver_targets_check_all_previously_seen_sources() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let source = dir.path().join("source.tfw");
@@ -408,6 +471,24 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(source)?, "caller owned");
         assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_output_rechecks_source_identity_even_if_the_file_list_matched() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.geojson");
+        let output = dir.path().join("target.geojson");
+        std::fs::write(&path, "original")?;
+        std::fs::write(&output, "target")?;
+        let mut aliases = AliasCheck::try_new(&output)?;
+        aliases.check_path(&path)?;
+        std::fs::rename(&path, dir.path().join("moved.geojson"))?;
+        let error = aliases
+            .check_source_for_resolved_output(&Source::new(&path), &output)
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         Ok(())
     }
 

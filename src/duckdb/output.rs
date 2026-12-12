@@ -31,7 +31,7 @@ impl Query<'_> {
     /// # Errors
     /// Returns an error for an existing output, incompatible result schema, reached
     /// budget, cancellation, or an engine or filesystem failure.
-    /// [`Error::PublishedCleanup`] means the destination exists despite the error.
+    /// [`Error::is_published_cleanup`] means the destination exists despite the error.
     pub fn write_geoparquet(
         self,
         path: impl AsRef<Path>,
@@ -41,7 +41,7 @@ impl Query<'_> {
         control.check()?;
         match path.symlink_metadata() {
             Ok(_) => {
-                return Err(Error::InvalidInput(
+                return Err(Error::invalid_input(
                     "output already exists; overwrites are not supported",
                 ));
             }
@@ -55,7 +55,7 @@ impl Query<'_> {
         let parent = parent.canonicalize()?;
         let name = path
             .file_name()
-            .ok_or(Error::InvalidInput("output requires a file name"))?;
+            .ok_or_else(|| Error::invalid_input("output requires a file name"))?;
         let destination = parent.join(name);
         path_text(&destination)?;
         let directory = tempfile::Builder::new()
@@ -69,7 +69,7 @@ impl Query<'_> {
             }
             let geometries = geometry_columns(&input_schema)?;
             if geometries.is_empty() {
-                return Err(Error::InvalidInput(
+                return Err(Error::invalid_input(
                     "GeoParquet output requires a GEOMETRY column",
                 ));
             }
@@ -115,11 +115,11 @@ impl Query<'_> {
                 })
                 .map_err(|e| Error::engine("GeoParquet export", e))?;
             if control.max_rows.is_some_and(|limit| rows > limit) {
-                return Err(Error::LimitExceeded("row budget"));
+                return Err(Error::limit_exceeded("row budget"));
             }
             let bytes = temporary.metadata()?.len();
             if control.max_bytes.is_some_and(|limit| bytes > limit) {
-                return Err(Error::LimitExceeded("file byte budget"));
+                return Err(Error::limit_exceeded("file byte budget"));
             }
             Ok((rows, bytes, input_schema, geometries))
         });
@@ -138,7 +138,7 @@ impl Query<'_> {
                     })
                 || input_schema.fields().len() != metadata.schema.fields().len()
             {
-                return Err(Error::Unsupported(
+                return Err(Error::unsupported(
                     "GeoParquet roundtrip changed the field types or geometry CRS",
                 ));
             }
@@ -154,11 +154,8 @@ impl Query<'_> {
         });
         match (result, directory.close()) {
             (result, Ok(())) => result,
-            (Ok(_), Err(cleanup)) => Err(Error::PublishedCleanup(cleanup)),
-            (Err(primary), Err(cleanup)) => Err(Error::Cleanup {
-                primary: Box::new(primary),
-                cleanup,
-            }),
+            (Ok(_), Err(cleanup)) => Err(Error::published_cleanup(cleanup)),
+            (Err(primary), Err(cleanup)) => Err(primary.with_cleanup(cleanup)),
         }
     }
 }
@@ -169,7 +166,7 @@ fn validate_nested_field(field: &Field) -> Result<()> {
         .get("ARROW:extension:name")
         .is_some_and(|name| name == "geoarrow.wkb")
     {
-        return Err(Error::Unsupported(
+        return Err(Error::unsupported(
             "GeoParquet geometry columns must be at the schema root",
         ));
     }
@@ -178,7 +175,7 @@ fn validate_nested_field(field: &Field) -> Result<()> {
 
 fn validate_attribute_type(data_type: &DataType) -> Result<()> {
     match data_type {
-        DataType::Interval(_) => Err(Error::Unsupported(
+        DataType::Interval(_) => Err(Error::unsupported(
             "Parquet INTERVAL loses microseconds; cast it explicitly before exporting",
         )),
         DataType::List(field)
@@ -208,11 +205,10 @@ fn validate_attribute_type(data_type: &DataType) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::duckdb::{
-        Value,
-        arrow::array::{Decimal128Array, Int64Array, TimestampNanosecondArray},
-        session::test_session,
-    };
+    use crate::control::{ErrorCategory, SpatialError};
+    use crate::duckdb::session::test_session;
+    use ::duckdb::arrow::array::{Decimal128Array, Int64Array, TimestampNanosecondArray};
+    use ::duckdb::types::Value;
 
     fn export(
         session: &mut crate::duckdb::Session,
@@ -231,10 +227,15 @@ mod tests {
         let result = session
             .query("SELECT 1", [])
             .write_geoparquet(path, &Control::default());
-        assert!(matches!(
-            result,
-            Err(Error::Io(error)) if error.kind() == ErrorKind::InvalidInput
-        ));
+        let error = result.unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::Execution);
+        assert!(error.is_io());
+        assert!(!error.is_consumer());
+        let cause = std::error::Error::source(&error).unwrap();
+        assert_eq!(
+            cause.downcast_ref::<std::io::Error>().unwrap().kind(),
+            ErrorKind::InvalidInput
+        );
         session.close().unwrap();
     }
 
@@ -315,10 +316,10 @@ mod tests {
                 ..Control::default()
             },
         ] {
-            assert!(matches!(
-                export(&mut session, &path, &control),
-                Err(Error::LimitExceeded(_))
-            ));
+            let error = export(&mut session, &path, &control).unwrap_err();
+            assert_eq!(error.category(), ErrorCategory::ResourceLimit);
+            assert!(error.is_resource_limit());
+            assert!(!error.has_cleanup_failure());
             assert!(!path.exists());
         }
         for sql in [

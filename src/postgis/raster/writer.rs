@@ -166,7 +166,7 @@ impl<'a> PostGisRasterWriter<'a> {
         control: &WriteControl<'_>,
     ) -> Result<RasterWriteReport> {
         if self.options.identity == self.options.column {
-            return Err(crate::postgis::PostGisError::InvalidInput(
+            return Err(crate::postgis::PostGisError::invalid_input(
                 "identity and raster column names collide".into(),
             ));
         }
@@ -212,10 +212,51 @@ pub struct RasterWriteReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::postgis::{
-        PostGisError,
-        test_support::{TestDb, raster_file},
-    };
+    use crate::control::SpatialError;
+    use crate::postgis::test_support::{TestDb, raster_file};
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS Raster database"]
+    async fn catalog_check_does_not_wait_for_unrelated_ddl() -> anyhow::Result<()> {
+        let db = TestDb::try_new().await?;
+        let other = TestDb::try_new().await?;
+        let result =
+            async {
+                let mut connection = other.pool.get().await?;
+                let unrelated = other.table("unrelated")?.sql();
+                connection
+                    .batch_execute(&format!("CREATE TABLE {unrelated} (v int CHECK (v > 0))"))
+                    .await?;
+                let ddl = connection.transaction().await?;
+                ddl.batch_execute(&format!("DROP TABLE {unrelated}"))
+                    .await?;
+
+                // Reproduce the sequential pg_constraint scan even on a populated test database.
+                db.pool.get().await?.batch_execute(
+                "SET enable_indexscan=off; SET enable_bitmapscan=off; SET enable_nestloop=off;
+                 SET jit=off; SET standard_conforming_strings=off",
+            ).await?;
+                let file = raster_file()?;
+                let options = RasterWriteOptions::default()
+                    .tile_layout(TileLayout::Whole)
+                    .columns(
+                        ColumnName::try_new("_id")?,
+                        ColumnName::try_new("Raster.\"A")?,
+                    )
+                    .lock_timeout(Duration::from_millis(250));
+                let report = PostGisRasterWriter::new(&db.client, db.table("Tiles.\"A")?)
+                    .options(options)
+                    .write(RasterSource::new(file.path()), &WriteControl::default())
+                    .await?;
+                assert_eq!(report.tile_count, 1);
+                ddl.commit().await?;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+        other.cleanup().await?;
+        db.cleanup().await?;
+        result
+    }
 
     #[tokio::test]
     #[ignore = "requires dedicated PostGIS Raster database"]
@@ -290,7 +331,7 @@ mod tests {
                     .write(RasterSource::new(joint.path()), &control)
                     .await
                     .unwrap_err();
-                assert!(matches!(error.primary(), PostGisError::Unsupported(_)), "{error:?}");
+                assert!(error.is_unsupported(), "{error:?}");
                 let after = db.pool.get().await?.query_one(&sql, &[]).await?;
                 assert_eq!(after.get::<_, &str>(0), before.get::<_, &str>(0));
                 check_pixels(&after);
@@ -457,7 +498,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err();
-            assert!(matches!(error.primary(), PostGisError::Cancelled));
+            assert!(error.is_cancelled());
             let error = PostGisRasterWriter::new(&db.client, table.clone())
                 .options(
                     options
@@ -468,7 +509,7 @@ mod tests {
                 .write(RasterSource::new(file.path()), &WriteControl::default())
                 .await
                 .unwrap_err();
-            assert!(matches!(error.primary(), PostGisError::ResourceLimit(_)));
+            assert!(error.is_resource_limit());
             // Existing extent/scale constraints survive ReplaceRows and reject a changed grid.
             let error = PostGisRasterWriter::new(&db.client, table.clone())
                 .options(
@@ -480,7 +521,7 @@ mod tests {
                 .write(RasterSource::new(file.path()), &WriteControl::default())
                 .await
                 .unwrap_err();
-            assert!(matches!(error.primary(), PostGisError::Database { .. }));
+            assert!(error.is_database());
             assert_eq!(
                 db.pool
                     .get()
@@ -565,7 +606,7 @@ mod tests {
                 let deferrable = if deferred { "DEFERRABLE INITIALLY DEFERRED" } else { "" };
                 db.pool.get().await?.batch_execute(&format!("CREATE OR REPLACE FUNCTION {}.change_header() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN {action}; RETURN NEW; END$$; CREATE {trigger} ON {sql} {deferrable} FOR EACH ROW EXECUTE FUNCTION {}.change_header()", db.schema, db.schema)).await?;
                 let error = PostGisRasterWriter::new(&db.client, table.clone()).mode(WriteMode::ReplaceRows).write(RasterSource::new(file.path()), &WriteControl::default()).await.unwrap_err();
-                assert!(matches!(error.primary(), PostGisError::SchemaMismatch(_)), "{error:?}");
+                assert!(error.is_schema_mismatch(), "{error:?}");
                 let row = db.pool.get().await?.query_one(&format!("SELECT ST_BandNoDataValue(rast,1),(SELECT count(*) FROM {sql}) FROM {sql}"), &[]).await?;
                 assert_eq!(row.get::<_, f64>(0), 0.1234567890123);
                 assert_eq!(row.get::<_, i64>(1), 1);
@@ -587,7 +628,7 @@ mod tests {
                 let before: String = db.pool.get().await?.query_one(&format!("SELECT rast::text FROM {sql}"), &[]).await?.get(0);
                 db.pool.get().await?.batch_execute(&format!("CREATE OR REPLACE FUNCTION {}.change_header() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.rast := {expression}; RETURN NEW; END$$; CREATE TRIGGER change_header BEFORE INSERT ON {sql} FOR EACH ROW EXECUTE FUNCTION {}.change_header()", db.schema, db.schema)).await?;
                 let error = PostGisRasterWriter::new(&db.client, table.clone()).mode(WriteMode::ReplaceRows).write(RasterSource::new(file.path()), &WriteControl::default()).await.unwrap_err();
-                assert!(matches!(error.primary(), PostGisError::SchemaMismatch(_)), "{expression}: {error:?}");
+                assert!(error.is_schema_mismatch(), "{expression}: {error:?}");
                 let after: String = db.pool.get().await?.query_one(&format!("SELECT rast::text FROM {sql}"), &[]).await?.get(0);
                 assert_eq!(before, after);
                 db.pool.get().await?.batch_execute(&format!("DROP TRIGGER change_header ON {sql}")).await?;

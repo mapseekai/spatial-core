@@ -3,6 +3,7 @@
 use gdal::vector::{
     Feature, FieldDefn, Geometry, LayerAccess, LayerOptions, OGRFieldType, OGRwkbGeometryType,
 };
+use spatial_core::operation::ScanMode;
 use spatial_core::vector::{
     self, CheckCoverage, CheckGeometry, CleanCoverage, CoverageLimits, LayerSource, Overlay,
     OverlayOperation, SimplifyCoverage,
@@ -49,8 +50,8 @@ fn main() -> anyhow::Result<()> {
         path
     };
     let schema = vector::Info::new(&input)
-        .feature_count(vector::ScanMode::Exact)
-        .extent(vector::ScanMode::Exact)
+        .feature_count(ScanMode::Exact)
+        .extent(ScanMode::Exact)
         .run()?;
     let layer = layer
         .or_else(|| {
@@ -111,7 +112,7 @@ fn main() -> anyhow::Result<()> {
     let clean = dir.path().join("cleaned.gpkg");
     match CleanCoverage::new(source, &clean).limits(limits).run() {
         Ok(_) => (),
-        Err(error) if error.kind() == spatial_core::operation::ErrorKind::Unsupported => {
+        Err(error) if error.is_unsupported() => {
             println!(
                 "overlay and coverage checks completed; cleaning is unavailable in this build: {error}"
             );

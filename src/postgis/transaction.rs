@@ -5,6 +5,7 @@ use super::{
     sql::quote,
     stream::SourceStream,
 };
+use crate::control::SpatialError;
 use bytes::BytesMut;
 use deadpool_postgres::Object;
 use futures::SinkExt;
@@ -66,7 +67,7 @@ impl FinalSql {
                     .await
                     .map_err(|e| PostGisError::database(WriteStage::Finalizing, e))?;
                 if !row.get::<_, bool>(0) {
-                    return Err(PostGisError::SchemaMismatch(
+                    return Err(PostGisError::schema_mismatch(
                         "database finalization check failed".into(),
                     ));
                 }
@@ -136,12 +137,12 @@ async fn target_oid(client: &Object, table: &TableName) -> Result<Option<u32>> {
 async fn validate_target(client: &Object, oid: u32) -> Result<()> {
     let row = client.query_one("SELECT relkind::text,relispartition,relrowsecurity,EXISTS(SELECT 1 FROM pg_catalog.pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid) FROM pg_catalog.pg_class c WHERE c.oid=$1", &[&oid]).await.map_err(preparing)?;
     if row.get::<_, &str>(0) != "r" || row.get::<_, bool>(1) || row.get::<_, bool>(3) {
-        return Err(PostGisError::Unsupported(
+        return Err(PostGisError::unsupported(
             "target must be an ordinary table without partitions or inheritance".into(),
         ));
     }
     if row.get::<_, bool>(2) {
-        return Err(PostGisError::Unsupported(
+        return Err(PostGisError::unsupported(
             "RLS targets are not supported".into(),
         ));
     }
@@ -156,7 +157,7 @@ async fn prepare(
 ) -> Result<bool> {
     let timeout = options.lock_timeout.as_millis();
     if timeout == 0 || timeout > i32::MAX as u128 {
-        return Err(PostGisError::InvalidInput(
+        return Err(PostGisError::invalid_input(
             "lock timeout must be 1..=2147483647 milliseconds".into(),
         ));
     }
@@ -179,10 +180,12 @@ async fn prepare(
     }
     let exists = target_oid(client, table).await?;
     if exists.is_some() && options.mode == WriteMode::Create {
-        return Err(PostGisError::SchemaMismatch("target already exists".into()));
+        return Err(PostGisError::schema_mismatch(
+            "target already exists".into(),
+        ));
     }
     if exists.is_none() && options.mode == WriteMode::ReplaceRows {
-        return Err(PostGisError::SchemaMismatch(
+        return Err(PostGisError::schema_mismatch(
             "ReplaceRows requires an existing target".into(),
         ));
     }
@@ -197,7 +200,7 @@ async fn prepare(
             .await
             .map_err(preparing)?;
         if target_oid(client, table).await? != Some(oid) {
-            return Err(PostGisError::SchemaMismatch(
+            return Err(PostGisError::schema_mismatch(
                 "target changed during lock acquisition".into(),
             ));
         }
@@ -228,9 +231,9 @@ async fn prepare(
 async fn validate_columns(client: &Object, oid: u32, expected: &[TableColumn]) -> Result<()> {
     let rows = client.query("SELECT a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attidentity::text,a.attgenerated::text,EXISTS(SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid=a.attrelid AND i.indisprimary AND i.indisvalid AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum) FROM pg_catalog.pg_attribute a WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum", &[&oid]).await.map_err(preparing)?;
     if rows.len() != expected.len() {
-        return Err(PostGisError::SchemaMismatch("column count differs".into()));
+        return Err(PostGisError::schema_mismatch("column count differs".into()));
     }
-    for (row, column) in rows.iter().zip(expected) {
+    for (index, (row, column)) in rows.iter().zip(expected).enumerate() {
         // Resolve qualification through PostgreSQL itself, including extension types.
         let type_row = client
             .query_one(
@@ -267,9 +270,9 @@ async fn validate_columns(client: &Object, oid: u32, expected: &[TableColumn]) -
             || !row.get::<_, &str>(4).is_empty()
             || (column.identity && !row.get::<_, bool>(5))
         {
-            return Err(PostGisError::SchemaMismatch(format!(
+            return Err(PostGisError::schema_mismatch(format!(
                 "column {} does not match the write schema",
-                column.name
+                index + 1
             )));
         }
     }
@@ -292,7 +295,7 @@ pub(crate) async fn write<M: Send + 'static>(
     let mut stream = start();
     let metadata = tokio::select! {
         biased;
-        _ = control.cancel.cancelled() => Err(PostGisError::Cancelled),
+        _ = control.cancel.cancelled() => Err(PostGisError::cancelled()),
         metadata = stream.metadata() => metadata,
     };
     let metadata = match metadata {
@@ -351,12 +354,12 @@ pub(crate) async fn write<M: Send + 'static>(
                 control.emit(WriteStage::Copying, sent, plan.total);
             }
             if control.cancel.is_cancelled() {
-                return Err(PostGisError::Cancelled);
+                return Err(PostGisError::cancelled());
             }
         }
         let produced = stream.finish().await?;
         if produced != sent {
-            return Err(PostGisError::InvalidInput(
+            return Err(PostGisError::invalid_input(
                 "source row count disagrees with transfer count".into(),
             ));
         }
@@ -374,12 +377,12 @@ pub(crate) async fn write<M: Send + 'static>(
             .await
             .map_err(|e| PostGisError::database(WriteStage::Copying, e))?;
         if copied != sent {
-            return Err(PostGisError::SchemaMismatch(
+            return Err(PostGisError::schema_mismatch(
                 "COPY row count changed (possibly a filtering trigger)".into(),
             ));
         }
         if sent == 0 && !plan.allow_empty {
-            return Err(PostGisError::InvalidInput(
+            return Err(PostGisError::invalid_input(
                 "empty input is not allowed".into(),
             ));
         }
@@ -412,7 +415,7 @@ pub(crate) async fn write<M: Send + 'static>(
             .map_err(|e| PostGisError::database(WriteStage::Finalizing, e))?
             .get::<_, i64>(0);
         if stored as u64 != sent {
-            return Err(PostGisError::SchemaMismatch(
+            return Err(PostGisError::schema_mismatch(
                 "final row count differs from the imported count after triggers".into(),
             ));
         }
@@ -424,7 +427,7 @@ pub(crate) async fn write<M: Send + 'static>(
             .get::<_, Option<f64>>(0)
             .map(|x| [x, extent.get(1), extent.get(2), extent.get(3)]);
         if control.cancel.is_cancelled() {
-            return Err(PostGisError::Cancelled);
+            return Err(PostGisError::cancelled());
         }
         Ok((sent, plan.total, extent))
     };
@@ -444,13 +447,11 @@ pub(crate) async fn write<M: Send + 'static>(
                 Err(error) if error.as_db_error().is_some_and(|e| e.severity() == "ERROR") => {
                     Err(PostGisError::database(WriteStage::Committing, error))
                 }
-                Err(error) => Err(PostGisError::CommitOutcomeUnknown(error)),
+                Err(error) => Err(PostGisError::commit_outcome_unknown(error)),
             }
         }
         Err(mut error) => {
-            if matches!(error, PostGisError::Cleanup { .. })
-                && matches!(error.primary(), PostGisError::Cancelled)
-            {
+            if error.cleanup_error().is_some() && error.is_cancelled() {
                 // A failed CancelRequest leaves SQL running; queuing ROLLBACK could wait forever.
                 drop(lease);
                 return Err(match stream.stop().await {
@@ -464,7 +465,7 @@ pub(crate) async fn write<M: Send + 'static>(
             match tokio::time::timeout(CLEANUP_TIMEOUT, client.batch_execute("ROLLBACK")).await {
                 Ok(Ok(())) => {
                     // A cancel packet is not acknowledged; never risk a late packet on a reused backend.
-                    if !matches!(error.primary(), PostGisError::Cancelled) {
+                    if !error.is_cancelled() {
                         lease.reusable();
                     }
                 }
@@ -472,7 +473,7 @@ pub(crate) async fn write<M: Send + 'static>(
                     error =
                         error.with_cleanup(PostGisError::database(WriteStage::Finalizing, cleanup))
                 }
-                Err(_) => error = error.with_cleanup(PostGisError::CleanupTimeout),
+                Err(_) => error = error.with_cleanup(PostGisError::cleanup_timeout()),
             }
             Err(error)
         }
@@ -594,12 +595,21 @@ mod tests {
                 .write(VectorSource::new(points()), &WriteControl::default())
                 .await
                 .unwrap_err();
-            match error.primary() {
-                PostGisError::Database { source, .. } => {
-                    assert_eq!(source.code().map(|c| c.code()), Some("55P03"))
-                }
-                error => panic!("unexpected lock error: {error:?}"),
-            }
+            assert!(error.is_database(), "{error:?}");
+            assert_eq!(error.stage(), Some(WriteStage::Preparing));
+            assert_eq!(error.sqlstate(), Some("55P03"));
+            assert!(
+                std::error::Error::source(error.primary())
+                    .is_some_and(|source| source.is::<tokio_postgres::Error>())
+            );
+            let wrapped = error.with_cleanup(PostGisError::cleanup_timeout());
+            assert!(wrapped.is_database());
+            assert_eq!(wrapped.sqlstate(), Some("55P03"));
+            assert_eq!(wrapped.stage(), Some(WriteStage::Preparing));
+            assert_eq!(
+                wrapped.cleanup_error().and_then(PostGisError::sqlstate),
+                None
+            );
             blocker.batch_execute("ROLLBACK").await?;
             db.vector("points")?
                 .options(TestDb::replace())
@@ -625,7 +635,11 @@ mod tests {
             assert!(cancel.is_cancelled()); assert_eq!(report.feature_count,3);
             db.pool.get().await?.batch_execute(&format!("CREATE FUNCTION {s}.reject_commit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'deferred rejection'; END$$; CREATE CONSTRAINT TRIGGER reject_commit AFTER INSERT ON {s}.points DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {s}.reject_commit()",s=db.schema)).await?;
             let error=db.vector("points")?.mode(WriteMode::ReplaceRows).write(VectorSource::new(points()),&WriteControl::default()).await.unwrap_err();
-            assert!(matches!(error.primary(),PostGisError::Database{stage:WriteStage::Finalizing,..}));
+            assert!(error.is_database());
+            assert_eq!(error.stage(), Some(WriteStage::Finalizing));
+            assert_eq!(error.sqlstate(), Some("P0001"));
+            assert!(!error.is_outcome_unknown());
+            assert!(!format!("{error} {error:?} {error:#?}").contains("deferred rejection"));
             assert_eq!(db.pool.get().await?.query_one(&format!("SELECT count(*) FROM {}.points",db.schema),&[]).await?.get::<_,i64>(0),3);
             Ok::<_,anyhow::Error>(())
         }.await;
@@ -673,9 +687,13 @@ mod tests {
             let error = tokio::time::timeout(Duration::from_secs(5), write)
                 .await??
                 .unwrap_err();
+            assert!(error.is_outcome_unknown(), "{error:?}");
+            assert!(!error.is_cancelled());
+            assert!(!error.is_database());
+            assert_eq!(error.stage(), Some(WriteStage::Committing));
             assert!(
-                matches!(error.primary(), PostGisError::CommitOutcomeUnknown(_)),
-                "{error:?}"
+                std::error::Error::source(error.primary())
+                    .is_some_and(|source| source.is::<tokio_postgres::Error>())
             );
             let new_pid = proxy
                 .pool
@@ -746,7 +764,7 @@ mod tests {
                     db.pool.get().await?.batch_execute(&format!("CREATE OR REPLACE FUNCTION {}.change_rows() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN {action}; RETURN NEW; END$$; CREATE {constraint}TRIGGER change_rows AFTER INSERT ON {sql} {deferrable}FOR EACH ROW EXECUTE FUNCTION {}.change_rows()", db.schema, db.schema)).await?;
                     let result = db.vector("points")?.mode(WriteMode::ReplaceRows).write(VectorSource::new(points()), &WriteControl::default()).await;
                     if delete {
-                        assert!(matches!(result.unwrap_err().primary(), PostGisError::SchemaMismatch(_)));
+                        assert!(result.unwrap_err().is_schema_mismatch());
                         let after: Vec<String> = db.pool.get().await?.query_one(&format!("SELECT array_agg(row_to_json(t)::text ORDER BY _id) FROM {sql} t"), &[]).await?.get(0);
                         assert_eq!(after, before);
                     } else {
@@ -794,12 +812,11 @@ mod tests {
             // A closed socket does not promise immediate server interruption; stop only our test backend.
             observer.query_one("SELECT pg_terminate_backend($1)", &[&pid]).await?;
             let error = result??.unwrap_err();
-            assert!(matches!(error.primary(), PostGisError::Cancelled));
-            let PostGisError::Cleanup { cleanup, .. } = &error else {
-                panic!("expected cancellation cleanup failure, got {error:?}");
-            };
-            assert!(matches!(cleanup.as_ref(), PostGisError::CancelDelivery(_)), "{cleanup:?}");
-            assert!(std::error::Error::source(cleanup.as_ref())
+            assert!(error.is_cancelled());
+            assert!(error.has_cleanup_failure());
+            let cleanup = error.cleanup_error().expect("cancel delivery should fail");
+            assert!(cleanup.is_cancel_delivery(), "{cleanup:?}");
+            assert!(std::error::Error::source(cleanup)
                 .is_some_and(|source| source.is::<tokio_postgres::Error>()));
             assert_eq!(proxy.pool.status().size, 0);
             assert_eq!(observer.query_one(&format!("SELECT count(*) FROM {sql}"), &[]).await?.get::<_, i64>(0), 3);
@@ -835,7 +852,7 @@ mod tests {
             "#, schema=db.schema)).await?;
             let result = db.vector("points")?.mode(WriteMode::ReplaceTable).write(VectorSource::new(points()), &WriteControl::default()).await;
             db.pool.get().await?.batch_execute(&format!("DROP EVENT TRIGGER {trigger}")).await?;
-            assert!(matches!(result.unwrap_err().primary(), PostGisError::SchemaMismatch(_)));
+            assert!(result.unwrap_err().is_schema_mismatch());
             let after: Vec<String> = db.pool.get().await?.query_one(&format!("SELECT array_agg(row_to_json(t)::text ORDER BY _id) FROM {sql} t"), &[]).await?.get(0);
             assert_eq!(before, after);
             Ok::<_, anyhow::Error>(())

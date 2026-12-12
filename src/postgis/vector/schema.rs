@@ -70,7 +70,7 @@ impl PostgresType {
             Self::Jsonb => "jsonb".into(),
             Self::IntegerArray => "integer[]".into(),
             _ => {
-                return Err(PostGisError::InvalidInput(
+                return Err(PostGisError::invalid_input(
                     "invalid PostgreSQL type modifier".into(),
                 ));
             }
@@ -208,7 +208,9 @@ impl GeometryColumn {
         srid: i32,
     ) -> Result<Self> {
         if !(1..=998999).contains(&srid) {
-            return Err(PostGisError::InvalidInput("SRID must be 1..=998999".into()));
+            return Err(PostGisError::invalid_input(
+                "SRID must be 1..=998999".into(),
+            ));
         }
         Ok(Self {
             name: ColumnName::try_new(name)?,
@@ -248,19 +250,19 @@ impl VectorSchema {
         let mut names = std::collections::HashSet::new();
         names.insert(self.identity.as_str());
         if !names.insert(self.geometry.name.as_str()) {
-            return Err(PostGisError::InvalidInput(
+            return Err(PostGisError::invalid_input(
                 "identity and geometry names collide".into(),
             ));
         }
         if !(1..=998999).contains(&self.geometry.srid) {
-            return Err(PostGisError::InvalidInput("invalid geometry SRID".into()));
+            return Err(PostGisError::invalid_input("invalid geometry SRID".into()));
         }
-        for column in &self.columns {
+        for (index, column) in self.columns.iter().enumerate() {
             column.data_type.sql()?;
             if !names.insert(column.name.as_str()) {
-                return Err(PostGisError::InvalidInput(format!(
-                    "duplicate destination column {}",
-                    column.name.as_str()
+                return Err(PostGisError::invalid_input(format!(
+                    "duplicate name at attribute column {}",
+                    index + 1
                 )));
             }
         }

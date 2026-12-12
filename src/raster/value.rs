@@ -1,6 +1,5 @@
-use super::DataType;
 use crate::{gdal_ext::query::inspect_error, operation::Result};
-use gdal::raster::RasterBand;
+use gdal::raster::{GdalDataType, RasterBand};
 
 /// An exact integer or floating-point pixel/NoData value.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,26 +34,29 @@ from_value!(Float, f64, f32, f64);
 
 pub(super) fn nodata(band: &RasterBand<'_>) -> Option<PixelValue> {
     match band.band_type() {
-        DataType::Int64 => band.no_data_value_i64().map(PixelValue::Int),
-        DataType::UInt64 => band.no_data_value_u64().map(PixelValue::UInt),
+        GdalDataType::Int64 => band.no_data_value_i64().map(PixelValue::Int),
+        GdalDataType::UInt64 => band.no_data_value_u64().map(PixelValue::UInt),
         _ => band.no_data_value().map(PixelValue::Float),
     }
 }
 pub(super) fn sample(band: &RasterBand<'_>, position: (isize, isize)) -> Result<PixelValue> {
     match band.band_type() {
-        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
+        GdalDataType::Int8 | GdalDataType::Int16 | GdalDataType::Int32 | GdalDataType::Int64 => {
             let data = band
                 .read_as::<i64>(position, (1, 1), (1, 1), None)
                 .map_err(inspect_error)?;
             Ok(PixelValue::Int(data.data()[0]))
         }
-        DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
+        GdalDataType::UInt8
+        | GdalDataType::UInt16
+        | GdalDataType::UInt32
+        | GdalDataType::UInt64 => {
             let data = band
                 .read_as::<u64>(position, (1, 1), (1, 1), None)
                 .map_err(inspect_error)?;
             Ok(PixelValue::UInt(data.data()[0]))
         }
-        DataType::Float32 | DataType::Float64 => {
+        GdalDataType::Float32 | GdalDataType::Float64 => {
             let data = band
                 .read_as::<f64>(position, (1, 1), (1, 1), None)
                 .map_err(inspect_error)?;

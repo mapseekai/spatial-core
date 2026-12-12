@@ -3,9 +3,12 @@
 //! Use [`Error::output_state`] to determine whether a failed operation may
 //! have changed its destination, and [`Error::cleanup_errors`] to inspect
 //! secondary close failures. Inspect the error before retrying an update.
+//! For handling across backends, use [`crate::control::SpatialError`].
+//! For GDAL-specific decisions, combine [`Error::stage`] with predicates such
+//! as [`Error::is_unsupported`] or [`Error::is_callback_panicked`].
 
 use crate::control::{Cancellation, ErrorCategory, SpatialError};
-use std::{fmt, ops::ControlFlow};
+use std::{backtrace::Backtrace, fmt, ops::ControlFlow};
 
 /// Native progress is advisory; only a successful operation return confirms closure.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,8 +28,8 @@ pub(crate) type ProgressCallback<'a> = dyn FnMut(&Progress) -> ControlFlow<()> +
 #[derive(Default)]
 #[must_use]
 pub struct Control<'a> {
-    pub(crate) cancellation: Option<&'a Cancellation>,
-    pub(crate) callback: Option<&'a mut ProgressCallback<'a>>,
+    cancellation: Option<&'a Cancellation>,
+    callback: Option<&'a mut ProgressCallback<'a>>,
 }
 
 impl fmt::Debug for Control<'_> {
@@ -51,8 +54,20 @@ impl<'a> Control<'a> {
         self
     }
 
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancellation.is_some_and(Cancellation::is_cancelled)
+    }
+
+    pub(crate) fn continue_progress(&mut self, progress: &Progress) -> bool {
+        !self.is_cancelled()
+            && self
+                .callback
+                .as_mut()
+                .is_none_or(|callback| callback(progress).is_continue())
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
-        if self.cancellation.is_some_and(Cancellation::is_cancelled) {
+        if self.is_cancelled() {
             Err(Error::new(
                 ErrorKind::Cancelled,
                 Stage::Prepare,
@@ -134,8 +149,7 @@ impl Report {
 
 /// A recoverable category, independent of GDAL's diagnostic wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ErrorKind {
+pub(crate) enum ErrorKind {
     /// Invalid or conflicting arguments.
     InvalidArgument,
     /// Unsupported driver, version, or combination.
@@ -210,11 +224,13 @@ impl fmt::Debug for CleanupError {
 }
 
 /// Operation failure with diagnostics and separately retained cleanup errors.
+#[must_use]
 #[derive(thiserror::Error)]
 #[error("{kind:?} during {stage:?}: {message}")]
 pub struct Error {
     kind: ErrorKind,
     stage: Stage,
+    backtrace: Box<Backtrace>,
     message: String,
     #[source]
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
@@ -236,9 +252,73 @@ impl fmt::Debug for Error {
 }
 
 impl Error {
-    /// Machine-readable category.
-    pub fn kind(&self) -> ErrorKind {
+    pub(crate) fn kind(&self) -> ErrorKind {
         self.kind
+    }
+
+    /// Trace at the original failure site, when enabled by the Rust runtime.
+    pub fn backtrace(&self) -> &Backtrace {
+        &self.backtrace
+    }
+
+    /// Whether arguments were invalid or conflicting.
+    #[must_use]
+    pub fn is_invalid_argument(&self) -> bool {
+        self.kind == ErrorKind::InvalidArgument
+    }
+
+    /// Whether the driver, version or requested combination is unsupported.
+    #[must_use]
+    pub fn is_unsupported(&self) -> bool {
+        self.kind == ErrorKind::Unsupported
+    }
+
+    /// Whether an existing dataset or companion file prevented creation.
+    #[must_use]
+    pub fn output_exists(&self) -> bool {
+        self.kind == ErrorKind::OutputExists
+    }
+
+    /// Whether a conflicting target layer already exists.
+    #[must_use]
+    pub fn layer_exists(&self) -> bool {
+        self.kind == ErrorKind::LayerExists
+    }
+
+    /// Whether a required layer was missing.
+    #[must_use]
+    pub fn is_layer_not_found(&self) -> bool {
+        self.kind == ErrorKind::LayerNotFound
+    }
+
+    /// Whether the dataset could not be opened.
+    #[must_use]
+    pub fn is_open_failure(&self) -> bool {
+        self.kind == ErrorKind::Open
+    }
+
+    /// Whether the native conversion failed.
+    #[must_use]
+    pub fn is_translation_failure(&self) -> bool {
+        self.kind == ErrorKind::Translate
+    }
+
+    /// Whether a native processing or inspection step failed.
+    #[must_use]
+    pub fn is_processing(&self) -> bool {
+        self.kind == ErrorKind::Processing
+    }
+
+    /// Whether closing a dataset was the primary failure.
+    #[must_use]
+    pub fn is_close_failure(&self) -> bool {
+        self.kind == ErrorKind::Close
+    }
+
+    /// Whether a panic in the progress callback interrupted the operation.
+    #[must_use]
+    pub fn is_callback_panicked(&self) -> bool {
+        self.kind == ErrorKind::CallbackPanicked
     }
     /// Stage of the primary failure.
     pub fn stage(&self) -> Stage {
@@ -265,11 +345,26 @@ impl Error {
         Self {
             kind,
             stage,
+            backtrace: Box::new(Backtrace::capture()),
             message: message.into(),
             source: None,
             report: Report::default(),
             cleanup: Vec::new(),
             output_state: OutputState::NotModified,
+        }
+    }
+
+    pub(crate) fn interrupted(kind: ErrorKind, previous: Option<Self>) -> Self {
+        const MESSAGE: &str = "operation interrupted by progress control";
+        match previous {
+            Some(error) if error.kind == kind => error,
+            Some(error) => Self {
+                kind,
+                stage: Stage::Execute,
+                message: MESSAGE.into(),
+                ..error
+            },
+            None => Self::new(kind, Stage::Execute, MESSAGE),
         }
     }
 
@@ -307,7 +402,7 @@ impl Error {
 
 impl SpatialError for Error {
     fn category(&self) -> ErrorCategory {
-        match self.kind {
+        match self.kind() {
             ErrorKind::InvalidArgument => ErrorCategory::InvalidInput,
             ErrorKind::Unsupported => ErrorCategory::Unsupported,
             ErrorKind::OutputExists | ErrorKind::LayerExists => ErrorCategory::Conflict,

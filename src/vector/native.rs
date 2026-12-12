@@ -76,5 +76,3 @@ impl NativeTranslate {
         )
     }
 }
-
-pub(super) use crate::gdal_ext::execution::validate_native_args as validate_args;

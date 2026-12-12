@@ -10,7 +10,7 @@ use crate::{
     operation::{Control, Error, ErrorKind, Outcome, Result, Stage},
 };
 use gdal::Dataset;
-use std::{ffi::CStr, ops::ControlFlow};
+use std::ffi::CStr;
 
 pub(crate) fn run<T>(
     source: Source,
@@ -60,26 +60,12 @@ pub(crate) fn invoke<T>(
 ) -> Result<T> {
     control.check()?;
     let active = control.is_active();
-    let cancelled = || {
-        control
-            .cancellation
-            .is_some_and(crate::control::Cancellation::is_cancelled)
-    };
-    let mut callback = |progress| {
-        if cancelled() {
-            return false;
-        }
-        control
-            .callback
-            .as_mut()
-            .is_none_or(|callback| matches!(callback(&progress), ControlFlow::Continue(())))
-    };
+    let mut callback = |progress| control.continue_progress(&progress);
     let mut progress =
         ProgressCallbackState::optional(if active { Some(&mut callback) } else { None });
     let result = execute(&mut progress);
-    check_progress(&progress)?;
-    let value = result?;
-    if cancelled() {
+    let value = finish_progress(&progress, result)?;
+    if control.is_cancelled() {
         return Err(Error::new(
             ErrorKind::Cancelled,
             Stage::Execute,
@@ -90,14 +76,16 @@ pub(crate) fn invoke<T>(
 }
 
 pub(crate) fn check_progress(progress: &ProgressCallbackState<'_>) -> Result<()> {
-    if let Some(kind) = progress.interruption() {
-        Err(Error::new(
-            kind,
-            Stage::Execute,
-            "operation interrupted by progress control",
-        ))
-    } else {
-        Ok(())
+    finish_progress(progress, Ok(()))
+}
+
+pub(crate) fn finish_progress<T>(
+    progress: &ProgressCallbackState<'_>,
+    result: Result<T>,
+) -> Result<T> {
+    match progress.interruption() {
+        Some(kind) => Err(Error::interrupted(kind, result.err())),
+        None => result,
     }
 }
 
@@ -120,4 +108,66 @@ pub(crate) fn inspect_error(error: gdal::errors::GdalError) -> Error {
         "cannot inspect dataset",
     )
     .with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{control::SpatialError, gdal_ext::execution::record_close, operation::Progress};
+
+    #[test]
+    fn interrupted_operation_keeps_inner_close_failures() {
+        for kind in [ErrorKind::Cancelled, ErrorKind::CallbackPanicked] {
+            let mut callback = |_: &Progress| {
+                if kind == ErrorKind::CallbackPanicked {
+                    panic!("test callback");
+                }
+                std::ops::ControlFlow::Break(())
+            };
+            let mut control = Control::default().on_progress(&mut callback);
+            let error = invoke::<()>(&mut control, |progress| {
+                let mut failure = pulse(progress, 0.5, c"work").err();
+                record_close(
+                    Err(gdal::errors::GdalError::BadArgument("close failed".into())),
+                    Stage::CloseSource,
+                    &mut failure,
+                );
+                Err(failure.unwrap())
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert!(error.has_cleanup_failure());
+            assert_eq!(error.cleanup_errors().len(), 1);
+            assert_eq!(error.cleanup_errors()[0].stage, Stage::CloseSource);
+        }
+    }
+
+    #[test]
+    fn cancellation_keeps_the_native_cause_and_both_close_failures() {
+        use crate::operation::OutputState;
+        use std::error::Error as _;
+
+        let mut callback = |_: &Progress| std::ops::ControlFlow::Break(());
+        let mut control = Control::default().on_progress(&mut callback);
+        let failure = || gdal::errors::GdalError::BadArgument("native failure".into());
+        let mut error = invoke::<()>(&mut control, |progress| {
+            assert!(pulse(progress, 0.5, c"work").is_err());
+            let mut native = Error::native(Stage::Execute, failure());
+            native.output_state = OutputState::MayHaveChanged;
+            native.report.diagnostics_truncated = true;
+            let mut inner = Some(native);
+            record_close(Err(failure()), Stage::CloseOutput, &mut inner);
+            Err(inner.unwrap())
+        })
+        .err();
+        record_close(Err(failure()), Stage::CloseSource, &mut error);
+        let error = error.unwrap();
+        assert!(error.is_cancelled());
+        assert!(error.source().unwrap().is::<gdal::errors::GdalError>());
+        assert_eq!(error.output_state(), OutputState::MayHaveChanged);
+        assert!(error.diagnostics_truncated());
+        assert_eq!(error.cleanup_errors().len(), 2);
+        assert_eq!(error.cleanup_errors()[0].stage, Stage::CloseOutput);
+        assert_eq!(error.cleanup_errors()[1].stage, Stage::CloseSource);
+    }
 }

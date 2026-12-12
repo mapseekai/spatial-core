@@ -17,7 +17,7 @@ Rust 底层 GIS 库，提供 GDAL 栅格与矢量处理分析、可取消的 Pos
 
 ## 快速接入
 
-仓库地址：[mapseekai/spatial-core](https://github.com/mapseekai/spatial-core)。未发布至 crates.io，使用本地路径引入：
+[spatial-core 0.1.0](https://crates.io/crates/spatial-core/0.1.0) 已发布至 crates.io。要使用 [GitHub 仓库](https://github.com/mapseekai/spatial-core) 中的本地修改，请在相邻项目的 `Cargo.toml` 中引用源码目录。
 
 ```toml
 [dependencies]
@@ -128,6 +128,21 @@ async fn import_roads(pool: deadpool_postgres::Pool) -> spatial_core::postgis::R
 ### 显式 GDAL 配置
 
 本库不从当前工作目录隐式读取配置文件。通过 `GdalOptions::default().set("KEY", "VALUE")?` 传给各操作或 `VectorSource` / `RasterSource`，配置仅作用于执行线程并在退出或 panic 时恢复原值；Debug 输出隐藏配置值。进程初始化阶段可调用 `config::gdal::apply_gdal_options` 或 `config::gdal::load_config_file(path, override_env)`。
+
+## 迁移已有调用方
+
+以下改动会影响旧代码的编译。只使用 Builder 并通过 `?` 传递错误的调用方通常无需调整。
+
+| 旧用法 | 迁移方式 |
+| --- | --- |
+| 匹配 `operation::ErrorKind`、`ConfigError`、`PostGisError` 或 DuckDB 错误变体 | 导入 `spatial_core::control::SpatialError`，使用 `category()`、`is_cancelled()`、`is_outcome_unknown()`、`has_cleanup_failure()` 和各后端的判断方法。四类错误都提供 `backtrace()`。 |
+| 从 `raster::convert` 接收 `anyhow::Error` 或 `GdalError` | 八个函数统一返回 `operation::Result`。参见 [GDAL 错误与句柄管理](docs/GDAL.md#显式关闭诊断与错误)。 |
+| 用 `?` 将其他 GDAL 调用的错误转换为 `ConfigError` | 将配置和原生 GDAL 调用的错误分别转换为调用方的错误类型。配置 API 内部会处理 GDAL 错误并隐藏非法配置值。 |
+| 导入 `spatial_core::raster::DataType` | 添加直接依赖 `gdal = "0.19"`，使用 `gdal::raster::GdalDataType`。 |
+| 将 OGR 字段类型、子类型和几何类型当作整数使用 | 使用 `vector::OgrFieldType`、`OgrFieldSubtype`、`OgrGeometryType` 的 `name()` 或 `raw_code()`。几何类型另有 `has_z()`、`has_m()`。 |
+| 从 `spatial_core::duckdb` 导入 `Value` 和 `arrow` | 直接使用 `duckdb::types::Value` 和 `duckdb::arrow`。见 [DuckDB 依赖与示例](docs/DUCKDB.md)。 |
+
+[PostGIS 写入](docs/POSTGIS.md#失败与取消契约)遇到提交结果未知时，请先核对数据库。DuckDB 写入遇到发布后的清理错误时，请先检查已经发布的文件。
 
 ## 原生依赖与构建测试
 

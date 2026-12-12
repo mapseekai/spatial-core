@@ -11,15 +11,98 @@ use crate::{
 use gdal::{Metadata, vector::LayerAccess};
 use std::collections::BTreeMap;
 
+/// OGR storage type of an attribute column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OgrFieldType(u32);
+
+impl OgrFieldType {
+    /// Original OGR field type code, including unrecognized values.
+    pub const fn raw_code(self) -> u32 {
+        self.0
+    }
+
+    /// OGR display name, such as `Integer` or `DateTime`.
+    pub fn name(self) -> String {
+        if self.0 > gdal_sys::OGRFieldType::OFTMaxType {
+            return "Unknown".into();
+        }
+        gdal::vector::field_type_to_name(self.0)
+    }
+}
+
+/// OGR subtype qualifying an attribute's storage type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OgrFieldSubtype(u32);
+
+impl OgrFieldSubtype {
+    /// Original OGR field subtype code, including unrecognized values.
+    pub const fn raw_code(self) -> u32 {
+        self.0
+    }
+
+    /// OGR subtype name, `None` for no subtype or `Unknown` for a new code.
+    pub const fn name(self) -> &'static str {
+        use gdal_sys::OGRFieldSubType as subtype;
+        match self.0 {
+            subtype::OFSTNone => "None",
+            subtype::OFSTBoolean => "Boolean",
+            subtype::OFSTInt16 => "Int16",
+            subtype::OFSTFloat32 => "Float32",
+            subtype::OFSTJSON => "JSON",
+            subtype::OFSTUUID => "UUID",
+            _ => "Unknown",
+        }
+    }
+}
+
+/// A geometry column's declared OGR type, including its coordinate dimensions.
+/// See [`super::GeometryType`] for geometry conversion options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OgrGeometryType(u32);
+
+impl OgrGeometryType {
+    /// Original OGR geometry code, preserving legacy 25D and ISO encodings.
+    pub const fn raw_code(self) -> u32 {
+        self.0
+    }
+
+    /// OGR display name including dimensions, or `Unknown` for a new code.
+    pub fn name(self) -> String {
+        if !self.is_known() {
+            return "Unknown".into();
+        }
+        gdal::vector::geometry_type_to_name(self.0)
+    }
+
+    /// Whether the code declares a recognized Z (elevation) dimension.
+    pub fn has_z(self) -> bool {
+        self.is_known() && gdal::vector::geometry_type_has_z(self.0)
+    }
+
+    /// Whether the code declares a recognized M (measure) dimension.
+    pub fn has_m(self) -> bool {
+        self.is_known() && gdal::vector::geometry_type_has_m(self.0)
+    }
+
+    fn is_known(self) -> bool {
+        use gdal_sys::OGRwkbGeometryType as wkb;
+        // A generic GEOMETRY column (wkbUnknown) may itself declare Z or M.
+        matches!(
+            gdal::vector::geometry_type_flatten(self.0),
+            wkb::wkbUnknown..=wkb::wkbTriangle | wkb::wkbNone | wkb::wkbLinearRing
+        )
+    }
+}
+
 /// An attribute column as declared by its driver.
 #[derive(Debug)]
 pub struct FieldInfo {
     /// Original column name.
     pub name: String,
-    /// OGR field type code.
-    pub field_type: gdal_sys::OGRFieldType::Type,
+    /// OGR field storage type.
+    pub field_type: OgrFieldType,
     /// OGR subtype, such as Boolean, Int16, Float32 or JSON.
-    pub field_subtype: gdal_sys::OGRFieldSubType::Type,
+    pub field_subtype: OgrFieldSubtype,
     /// Formatting width; zero means unspecified.
     pub width: i32,
     /// Decimal precision.
@@ -37,7 +120,7 @@ pub struct GeometryFieldInfo {
     /// Original geometry-column name.
     pub name: String,
     /// OGR geometry type including Z/M flags.
-    pub geometry_type: gdal_sys::OGRwkbGeometryType::Type,
+    pub geometry_type: OgrGeometryType,
     /// Declared spatial reference WKT, when present.
     pub spatial_ref: Option<String>,
 }
@@ -167,8 +250,8 @@ impl Info {
                             let field_subtype = super::execute::field_subtype(defn, index)?;
                             Ok(FieldInfo {
                                 name: field.name(),
-                                field_type: field.field_type(),
-                                field_subtype,
+                                field_type: OgrFieldType(field.field_type()),
+                                field_subtype: OgrFieldSubtype(field_subtype),
                                 width: field.width(),
                                 precision: field.precision(),
                                 nullable: field.is_nullable(),
@@ -182,7 +265,7 @@ impl Info {
                         .map(|field| {
                             Ok(GeometryFieldInfo {
                                 name: field.name(),
-                                geometry_type: field.field_type(),
+                                geometry_type: OgrGeometryType(field.field_type()),
                                 spatial_ref: field
                                     .spatial_ref()
                                     .ok()
@@ -257,13 +340,104 @@ impl Info {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_metadata_codes_keep_all_bits_without_assuming_dimensions() {
+        let field = OgrFieldType(u32::MAX);
+        let subtype = OgrFieldSubtype(u32::MAX);
+        let geometry = OgrGeometryType(u32::MAX);
+        assert_eq!(field.raw_code(), u32::MAX);
+        assert_eq!(subtype.raw_code(), u32::MAX);
+        assert_eq!(geometry.raw_code(), u32::MAX);
+        assert_eq!(field.name(), "Unknown");
+        assert_eq!(subtype.name(), "Unknown");
+        assert_eq!(geometry.name(), "Unknown");
+        assert!(!geometry.has_z());
+        assert!(!geometry.has_m());
+    }
+
+    #[test]
+    fn geometry_dimensions_preserve_legacy_and_iso_codes() {
+        use gdal_sys::OGRwkbGeometryType as wkb;
+        for (code, z, m) in [
+            (1000, true, false),
+            (wkb::wkbPoint, false, false),
+            (wkb::wkbPoint25D, true, false),
+            (1001, true, false),
+            (wkb::wkbPointM, false, true),
+            (wkb::wkbPointZM, true, true),
+        ] {
+            let geometry = OgrGeometryType(code);
+            assert_eq!(geometry.raw_code(), code);
+            assert_eq!((geometry.has_z(), geometry.has_m()), (z, m), "{code}");
+        }
+    }
+
+    #[test]
+    fn generic_geometry_on_empty_layers_retains_its_dimensions() -> anyhow::Result<()> {
+        use gdal::vector::{LayerOptions, OGRwkbGeometryType, geometry_type_set_modifier};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("generic.gpkg");
+        let mut dataset =
+            gdal::DriverManager::get_driver_by_name("GPKG")?.create_vector_only(&path)?;
+        let cases = [
+            ("geometry_z", true, false),
+            ("geometry_m", false, true),
+            ("geometry_zm", true, true),
+        ];
+        for (name, z, m) in cases {
+            dataset.create_layer(LayerOptions {
+                name,
+                ty: geometry_type_set_modifier(OGRwkbGeometryType::wkbUnknown, z, m),
+                ..Default::default()
+            })?;
+        }
+        dataset.close()?;
+        let info = Info::new(&path).run()?;
+        for (name, z, m) in cases {
+            let layer = info.value().layers.iter().find(|l| l.name == name).unwrap();
+            let ty = layer.geometry_fields[0].geometry_type;
+            assert_eq!((ty.has_z(), ty.has_m()), (z, m), "{name}");
+            assert_eq!(
+                ty.raw_code(),
+                geometry_type_set_modifier(OGRwkbGeometryType::wkbUnknown, z, m)
+            );
+            assert_ne!(ty.name(), "Unknown");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_preserves_declared_point_zm_on_an_empty_layer() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("measured.gpkg");
+        let mut dataset =
+            gdal::DriverManager::get_driver_by_name("GPKG")?.create_vector_only(&path)?;
+        dataset.create_layer(gdal::vector::LayerOptions {
+            name: "measured",
+            ty: gdal_sys::OGRwkbGeometryType::wkbPointZM,
+            ..Default::default()
+        })?;
+        dataset.close()?;
+
+        let info = Info::new(&path).run()?;
+        let geometry = info.value().layers[0].geometry_fields[0].geometry_type;
+        assert_eq!(
+            geometry.raw_code(),
+            gdal_sys::OGRwkbGeometryType::wkbPointZM
+        );
+        assert_eq!(geometry.name(), "3D Measured Point");
+        assert!(geometry.has_z() && geometry.has_m());
+        Ok(())
+    }
+
     #[test]
     fn schema_counts_and_extent_are_owned_and_cancellation_is_observed() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("points.geojson");
         std::fs::write(
             &path,
-            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"first","n":7},"geometry":{"type":"Point","coordinates":[2,3]}},{"type":"Feature","properties":{"name":null,"n":8},"geometry":{"type":"Point","coordinates":[4,5]}}]}"#,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"first","enabled":true},"geometry":{"type":"Point","coordinates":[2,3]}},{"type":"Feature","properties":{"name":null,"enabled":false},"geometry":{"type":"Point","coordinates":[4,5]}}]}"#,
         )?;
         let result = Info::new(&path)
             .feature_count(ScanMode::Exact)
@@ -271,7 +445,21 @@ mod tests {
             .run()?;
         assert_eq!(result.value().layers[0].feature_count, Some(2));
         assert_eq!(result.value().layers[0].extent, Some([2., 3., 4., 5.]));
-        assert_eq!(result.value().layers[0].fields.len(), 2);
+        let fields = &result.value().layers[0].fields;
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].field_subtype.name(), "None");
+        let enabled = &fields[1];
+        assert_eq!(enabled.name, "enabled");
+        assert_eq!(enabled.field_type.name(), "Integer");
+        assert_eq!(
+            enabled.field_type.raw_code(),
+            gdal_sys::OGRFieldType::OFTInteger
+        );
+        assert_eq!(enabled.field_subtype.name(), "Boolean");
+        assert_eq!(
+            enabled.field_subtype.raw_code(),
+            gdal_sys::OGRFieldSubType::OFSTBoolean
+        );
         let cancellation = crate::control::Cancellation::default();
         cancellation.cancel();
         let error = Info::new(&path)

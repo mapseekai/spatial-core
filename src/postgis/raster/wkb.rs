@@ -64,7 +64,7 @@ fn validate_band_nodata(t: PixelType, nodata: Option<f64>) -> PostGisResult<()> 
             PixelType::Float64 => true,
         };
         if !valid {
-            return Err(PostGisError::InvalidInput(format!(
+            return Err(PostGisError::invalid_input(format!(
                 "NoData value {value} does not fit band type {t:?}"
             )));
         }
@@ -177,7 +177,7 @@ pub(super) struct TileEncoder<'a> {
 }
 
 fn record_limit() -> PostGisError {
-    PostGisError::ResourceLimit(
+    PostGisError::resource_limit(
         "raster peak encoding exceeds record budget; select smaller tiles".into(),
     )
 }
@@ -189,7 +189,7 @@ impl<'a> TileEncoder<'a> {
             || band_count > u16::MAX as usize
             || (matches!(storage, RasterStorage::OutDb { .. }) && band_count > 128)
         {
-            return Err(PostGisError::InvalidInput(
+            return Err(PostGisError::invalid_input(
                 "band count exceeds raster WKB limits".into(),
             ));
         }
@@ -199,7 +199,7 @@ impl<'a> TileEncoder<'a> {
         for index in 1..=band_count {
             let source = dataset
                 .rasterband(index)
-                .map_err(|e| PostGisError::source(0, e))?;
+                .map_err(|e| PostGisError::from_source(0, e))?;
             let pixel_type = PixelType::from_gdal(source.band_type())?;
             let nodata = source.no_data_value();
             validate_band_nodata(pixel_type, nodata)?;
@@ -375,7 +375,7 @@ mod tests {
         let peak_bytes = row_bytes + largest_band_buffer;
         assert!(matches!(
             encoder.checked_len(window, peak_bytes - 1),
-            Err(PostGisError::ResourceLimit(_))
+            Err(error) if error.is_resource_limit()
         ));
         let encoded_len = encoder.checked_len(window, peak_bytes)?;
         assert_eq!(encoded_len, row_bytes);

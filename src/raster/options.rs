@@ -1,7 +1,4 @@
-use crate::operation::{Error, Result};
-
-/// Native GDAL pixel type used by builders and band metadata.
-pub use gdal::raster::GdalDataType as DataType;
+use crate::operation::{Error, ErrorKind, Result, Stage};
 
 /// Interpolation or aggregation used by GDAL raster utilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -125,15 +122,8 @@ pub(super) fn source_band(
     dataset: &gdal::Dataset,
     index: usize,
 ) -> Result<gdal::raster::RasterBand<'_>> {
-    use crate::operation::{ErrorKind, Stage};
     band(index)?;
-    if index > dataset.raster_count() {
-        return Err(Error::new(
-            ErrorKind::InvalidArgument,
-            Stage::Inspect,
-            "selected band is outside the source raster",
-        ));
-    }
+    check_band_range(index, dataset.raster_count())?;
     dataset.rasterband(index).map_err(|error| {
         Error::new(
             ErrorKind::Processing,
@@ -142,6 +132,17 @@ pub(super) fn source_band(
         )
         .with_source(error)
     })
+}
+
+pub(super) fn check_band_range(index: usize, count: usize) -> Result<()> {
+    if index > count {
+        return Err(Error::new(
+            ErrorKind::InvalidArgument,
+            Stage::Inspect,
+            "selected band is outside the source raster",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn positive(value: f64, label: &str) -> Result<()> {
@@ -194,8 +195,7 @@ pub(super) fn numbers<const N: usize>(args: &mut Vec<String>, key: &str, values:
     args.push(key.to_owned());
     args.extend(values.map(|v| v.to_string()));
 }
-pub(super) fn srs(definition: &str) -> Result<()> {
-    crate::dataset::validate_text(definition, "spatial reference")?;
+pub(super) fn parse_srs(definition: &str) -> Result<()> {
     gdal::spatial_ref::SpatialRef::from_definition(definition)
         .map(|_| ())
         .map_err(|e| Error::invalid("invalid spatial reference").with_source(e))
@@ -234,3 +234,61 @@ macro_rules! debug_builder {
     };
 }
 pub(super) use debug_builder;
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        operation::{ErrorKind, OutputState, Stage},
+        raster::{Rasterize, Translate, Warp, test_support::fixture},
+    };
+    use std::error::Error;
+
+    #[test]
+    fn srs_text_is_checked_before_open_and_crs_before_writing() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raster = dir.path().join("source.tif");
+        let vector = dir.path().join("source.geojson");
+        let output = dir.path().join("out.tif");
+        let run = |srs: &str| {
+            [
+                Translate::new(&raster, &output).assign_srs(srs).run(),
+                Warp::new([&raster], &output).source_srs(srs).run(),
+                Warp::new([&raster], &output).target_srs(srs).run(),
+                Rasterize::new(&vector, &output)
+                    .size(2, 2)
+                    .assign_srs(srs)
+                    .run(),
+            ]
+        };
+        for srs in ["", "EPSG:4326\0"] {
+            for result in run(srs) {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+                assert_eq!(error.stage(), Stage::Prepare);
+                assert_eq!(error.output_state(), OutputState::NotModified);
+            }
+        }
+        fixture(&raster, 2, 2, &[0u8; 4])?;
+        std::fs::write(&vector, r#"{"type":"FeatureCollection","features":[]}"#)?;
+        for result in run("invalid-crs") {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.stage(), Stage::Prepare);
+            assert_eq!(error.output_state(), OutputState::NotModified);
+            assert!(
+                error
+                    .source()
+                    .is_some_and(|e| e.is::<gdal::errors::GdalError>())
+            );
+        }
+        assert!(!output.exists());
+        let _ = Translate::new(&raster, &output)
+            .assign_srs("EPSG:3857")
+            .run()?;
+        assert_eq!(
+            gdal::Dataset::open(&output)?.spatial_ref()?.auth_code()?,
+            3857
+        );
+        Ok(())
+    }
+}

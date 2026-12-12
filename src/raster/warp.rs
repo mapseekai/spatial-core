@@ -1,5 +1,5 @@
 use super::{
-    DataType, Resampling,
+    Resampling,
     execute::Job,
     options::{self, common, debug_builder, numbers, pair},
 };
@@ -8,6 +8,7 @@ use crate::{
     gdal_ext::raster::utility,
     operation::{Control, Error, Report, Result},
 };
+use gdal::raster::GdalDataType;
 use std::path::{Path, PathBuf};
 
 /// Reproject, resample or mosaic ordered inputs into a new local raster (GTiff).
@@ -23,7 +24,7 @@ pub struct Warp {
     bounds: Option<[f64; 4]>,
     source_nodata: Option<Vec<f64>>,
     target_nodata: Option<Vec<f64>>,
-    data_type: Option<DataType>,
+    data_type: Option<GdalDataType>,
     cutline: Option<PathBuf>,
     crop: bool,
     aligned: bool,
@@ -100,7 +101,7 @@ impl Warp {
         self
     }
     /// Set the output pixel type.
-    pub fn data_type(mut self, value: DataType) -> Self {
+    pub fn data_type(mut self, value: GdalDataType) -> Self {
         self.data_type = Some(value);
         self
     }
@@ -218,7 +219,7 @@ impl Warp {
         self.job
             .run(Kind::Raster, false, control, move |prepared, progress| {
                 for srs in [&self.source_srs, &self.target_srs].into_iter().flatten() {
-                    options::srs(srs)?;
+                    options::parse_srs(srs)?;
                 }
                 if let Some(path) = self.cutline {
                     let source = Source::new(path);

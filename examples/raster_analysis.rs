@@ -1,5 +1,6 @@
 //! Run raster analysis on a fixture or a supplied input and inspect the result.
 
+use gdal::raster::GdalDataType;
 use spatial_core::raster::{
     self, BuildOverviews, Calculate, ClearOverviews, ExpressionDialect, HistogramOptions,
     OverviewStorage, Reclassify, RefreshOverviews, Resampling, StatisticsMode, Unmatched,
@@ -116,7 +117,7 @@ fn main() -> anyhow::Result<()> {
         )
         .unmatched(Unmatched::NoData)
         .output_nodata(255)
-        .data_type(raster::DataType::UInt8)
+        .data_type(GdalDataType::UInt8)
         .run()?;
     let result = gdal::Dataset::open(&classes)?;
     let values = result.rasterband(1)?.read_band_as::<u8>()?;

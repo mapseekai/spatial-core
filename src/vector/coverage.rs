@@ -46,6 +46,7 @@ pub struct CoverageCheck {
 }
 impl CoverageCheck {
     /// True for a completed check without invalid input geometries or edges.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.invalid_geometries == 0 && self.invalid_edges == 0
     }
@@ -233,8 +234,6 @@ pub(super) fn run(
                     }
                     name
                 };
-                let fid_name = unique("__source_fid");
-                let ordinal_name = unique("__source_ordinal");
                 let storage_fid = unique("__rowid");
                 let storage_geom = unique("__geometry");
                 let layer_options = [
@@ -272,15 +271,19 @@ pub(super) fn run(
                         "coverage scratch driver changed attribute names/types/subtypes",
                     ));
                 }
-                let identity = matches!(action, Action::Check { .. } | Action::Simplify { .. });
-                if identity {
+                let identity = if matches!(action, Action::Check { .. }) {
+                    let fid_name = unique("__source_fid");
+                    let ordinal_name = unique("__source_ordinal");
                     FieldDefn::new(&fid_name, OGRFieldType::OFTString)
                         .and_then(|f| f.add_to_layer(&staged))
                         .map_err(inspect_error)?;
                     FieldDefn::new(&ordinal_name, OGRFieldType::OFTInteger64)
                         .and_then(|f| f.add_to_layer(&staged))
                         .map_err(inspect_error)?;
-                }
+                    Some((fid_name, ordinal_name))
+                } else {
+                    None
+                };
                 let mut vertices = 0u64;
                 let mut features = layer.features();
                 loop {
@@ -354,7 +357,7 @@ pub(super) fn run(
                     if status != gdal_sys::OGRErr::OGRERR_NONE {
                         return Err(Error::invalid("cannot copy selected coverage feature"));
                     }
-                    if identity {
+                    if identity.is_some() {
                         if let Some(fid) = feature.fid() {
                             copied
                                 .set_field_string(fields.len(), &fid.to_string())
@@ -400,15 +403,17 @@ pub(super) fn run(
                         .expect("edges output")
                         .layer(0)
                         .map_err(inspect_error)?;
-                    let selected_layer = selected_ds.layer(0).map_err(inspect_error)?;
-                    let fid_index = selected_layer
-                        .defn()
-                        .field_index(&fid_name)
-                        .map_err(inspect_error)?;
-                    let ordinal_index = selected_layer
-                        .defn()
-                        .field_index(&ordinal_name)
-                        .map_err(inspect_error)?;
+                    let source_identity = if let Some((fid_name, ordinal_name)) = identity {
+                        let layer = selected_ds.layer(0).map_err(inspect_error)?;
+                        let fid = layer.defn().field_index(&fid_name).map_err(inspect_error)?;
+                        let ordinal = layer
+                            .defn()
+                            .field_index(&ordinal_name)
+                            .map_err(inspect_error)?;
+                        Some((layer, fid, ordinal))
+                    } else {
+                        None
+                    };
                     let mut features = edges.features();
                     loop {
                         let Some(feature) =
@@ -420,32 +425,37 @@ pub(super) fn run(
                             continue;
                         }
                         summary.invalid_edges += 1;
-                        let source_fid = feature.fid().ok_or_else(|| {
-                            Error::invalid("native coverage output lost source identity")
-                        })?;
-                        let source = checked_gdal_call(|| selected_layer.feature(source_fid))
-                            .map_err(inspect_error)?
-                            .ok_or_else(|| {
-                                Error::invalid("coverage source identity cannot be resolved")
+                        if let Some((selected_layer, fid_index, ordinal_index)) = &source_identity {
+                            let source_fid = feature.fid().ok_or_else(|| {
+                                Error::invalid("native coverage output lost source identity")
                             })?;
-                        let fid = source
-                            .field_as_string(fid_index)
-                            .map_err(inspect_error)?
-                            .and_then(|s| s.parse().ok());
-                        let ordinal = source
-                            .field_as_integer64(ordinal_index)
-                            .map_err(inspect_error)?
-                            .ok_or_else(|| Error::invalid("coverage result lost source ordinal"))?;
-                        let issue = GeometryIssue {
-                            fid,
-                            ordinal: u64::try_from(ordinal)
-                                .map_err(|_| Error::invalid("invalid coverage source ordinal"))?,
-                            kind: GeometryIssueKind::InvalidEdge,
-                        };
-                        if let Some(layer) = &mut issues {
-                            write_issue(layer, &issue, execute::geometry(&feature))?;
+                            let source = checked_gdal_call(|| selected_layer.feature(source_fid))
+                                .map_err(inspect_error)?
+                                .ok_or_else(|| {
+                                    Error::invalid("coverage source identity cannot be resolved")
+                                })?;
+                            let fid = source
+                                .field_as_string(*fid_index)
+                                .map_err(inspect_error)?
+                                .and_then(|s| s.parse().ok());
+                            let ordinal = source
+                                .field_as_integer64(*ordinal_index)
+                                .map_err(inspect_error)?
+                                .ok_or_else(|| {
+                                    Error::invalid("coverage result lost source ordinal")
+                                })?;
+                            let issue = GeometryIssue {
+                                fid,
+                                ordinal: u64::try_from(ordinal).map_err(|_| {
+                                    Error::invalid("invalid coverage source ordinal")
+                                })?,
+                                kind: GeometryIssueKind::InvalidEdge,
+                            };
+                            if let Some(layer) = &mut issues {
+                                write_issue(layer, &issue, execute::geometry(&feature))?;
+                            }
+                            retain(&mut summary, issue, sample_limit);
                         }
-                        retain(&mut summary, issue, sample_limit);
                         if summary.invalid_edges % 256 == 1 {
                             query::pulse(progress, 0., c"summarizing coverage issues")?;
                         }
@@ -463,22 +473,6 @@ pub(super) fn run(
                     }
                 }
                 if let Some(mut algorithm) = processing {
-                    // Remove temporary source-identity fields before exposing a transformed dataset.
-                    if identity {
-                        let layer = selected_ds.layer(0).map_err(inspect_error)?;
-                        for index in [fields.len() + 1, fields.len()] {
-                            // SAFETY: this is our owned scratch layer; deleting in reverse preserves indices.
-                            let result = checked_gdal_call(|| unsafe {
-                                gdal_sys::OGR_L_DeleteField(layer.c_layer(), index as i32)
-                            })
-                            .map_err(inspect_error)?;
-                            if result != gdal_sys::OGRErr::OGRERR_NONE {
-                                return Err(Error::invalid(
-                                    "cannot remove scratch identity fields",
-                                ));
-                            }
-                        }
-                    }
                     algorithm.bind("input", selected_ds)?;
                     let spec = output.as_ref().expect("processing destination");
                     spec.set_algorithm(&mut algorithm)?;
@@ -715,8 +709,10 @@ mod tests {
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
         let _ = SimplifyCoverage::new(&source, &out).tolerance(0.).run()?;
         assert_eq!(
-            super::super::Info::new(&out).run()?.value().layers[0].fields[0].field_subtype,
-            gdal_sys::OGRFieldSubType::OFSTBoolean
+            super::super::Info::new(&out).run()?.value().layers[0].fields[0]
+                .field_subtype
+                .name(),
+            "Boolean"
         );
         Ok(())
     }
@@ -752,6 +748,7 @@ mod tests {
         super::super::analysis_test_support::polygons(
             &overlap,
             &[
+                "POLYGON ((6 0,8 0,8 2,6 2,6 0))",
                 "POLYGON ((0 0,2 0,2 2,0 2,0 0))",
                 "POLYGON ((1 0,3 0,3 2,1 2,1 0))",
             ],
@@ -761,15 +758,29 @@ mod tests {
         assert!(check.value().is_valid());
         assert_eq!(check.value().checked, 2);
         let issues = dir.path().join("issues.gpkg");
-        let check = CheckCoverage::new(&overlap)
+        let check = CheckCoverage::new(LayerSource::new(&overlap).where_clause("id > 10"))
             .sample_limit(1)
             .issues_output(&issues)
             .run()?;
         assert!(!check.value().is_valid());
-        assert!(check.value().invalid_edges > 0);
+        assert_eq!(check.value().invalid_edges, 2);
         assert_eq!(check.value().issues.len(), 1);
-        assert_eq!(check.value().issues[0].fid, Some(1));
+        assert!(check.value().truncated);
+        assert_eq!(check.value().issues[0].fid, Some(2));
         assert_eq!(check.value().issues[0].ordinal, 1);
+        let dataset = gdal::Dataset::open(&issues)?;
+        let mut layer = dataset.layer(0)?;
+        let mut identities = Vec::new();
+        for feature in layer.features() {
+            let fid = feature.field_as_string(feature.field_index("source_fid")?)?;
+            let ordinal = feature.field_as_integer64(feature.field_index("ordinal")?)?;
+            identities.push((fid, ordinal));
+        }
+        assert_eq!(
+            identities,
+            [(Some("2".into()), Some(1)), (Some("3".into()), Some(2))]
+        );
+        dataset.close()?;
         let subset =
             CheckCoverage::new(LayerSource::new(&overlap).where_clause("id = 10")).run()?;
         assert!(subset.value().is_valid());
@@ -785,12 +796,19 @@ mod tests {
                 .is_err()
         );
         let bad = dir.path().join("bad.gpkg");
-        assert!(
-            SimplifyCoverage::new(&overlap, &bad)
-                .tolerance(0.1)
-                .run()
-                .is_err()
-        );
+        let mut saw_edges = false;
+        let mut callback = |progress: &crate::operation::Progress| {
+            saw_edges |= progress.message == "summarizing coverage issues";
+            std::ops::ControlFlow::Continue(())
+        };
+        let error = SimplifyCoverage::new(&overlap, &bad)
+            .tolerance(0.1)
+            .run_with(&mut Control::default().on_progress(&mut callback))
+            .unwrap_err();
+        assert!(saw_edges);
+        assert_eq!(error.kind(), crate::operation::ErrorKind::InvalidArgument);
+        assert_eq!(error.stage(), Stage::Prepare);
+        assert_eq!(error.output_state(), OutputState::NotModified);
         assert!(!bad.exists());
         let simple = dir.path().join("simple.gpkg");
         let _ = SimplifyCoverage::new(&good, &simple)
@@ -799,6 +817,18 @@ mod tests {
             .run()?;
         assert!(CheckCoverage::new(&simple).run()?.value().is_valid());
         assert_eq!(super::super::analysis_test_support::area(&simple)?, 8.);
+        let dataset = gdal::Dataset::open(&simple)?;
+        let mut layer = dataset.layer(0)?;
+        assert_eq!(
+            layer.defn().fields().map(|f| f.name()).collect::<Vec<_>>(),
+            ["id"]
+        );
+        let ids = layer
+            .features()
+            .map(|f| f.field_as_integer(0))
+            .collect::<gdal::errors::Result<Vec<_>>>()?;
+        assert_eq!(ids, [Some(10), Some(11)]);
+        dataset.close()?;
         let clean = dir.path().join("clean.gpkg");
         let result = CleanCoverage::new(&overlap, &clean)
             .snapping_distance(0.)

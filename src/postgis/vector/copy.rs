@@ -23,11 +23,11 @@ fn pg_epoch_utc() -> DateTime<Utc> {
 }
 
 fn budget_exceeded() -> PostGisError {
-    PostGisError::ResourceLimit("encoded attributes exceed record budget".into())
+    PostGisError::resource_limit("encoded attributes exceed record budget".into())
 }
 
 fn invalid(column: &ColumnSchema, reason: &str) -> PostGisError {
-    PostGisError::InvalidInput(format!("column {}: {reason}", column.name.as_str()))
+    PostGisError::invalid_input(format!("{:?} column: {reason}", column.data_type))
 }
 
 fn reserve_field(row: &mut Vec<u8>, len: usize, limit: usize) -> Result<()> {
@@ -61,14 +61,14 @@ pub(crate) fn push_null_field(row: &mut Vec<u8>, limit: usize) -> Result<()> {
 
 fn push_utf8(row: &mut Vec<u8>, text: &str, limit: usize) -> Result<()> {
     if text.as_bytes().contains(&0) {
-        return Err(PostGisError::InvalidInput("text contains NUL".into()));
+        return Err(PostGisError::invalid_input("text contains NUL".into()));
     }
     push_bytes_field(row, text.as_bytes(), limit)
 }
 
 fn push_jsonb(row: &mut Vec<u8>, text: &str, limit: usize) -> Result<()> {
     if text.as_bytes().contains(&0) {
-        return Err(PostGisError::InvalidInput("text contains NUL".into()));
+        return Err(PostGisError::invalid_input("text contains NUL".into()));
     }
     let payload_len = text.len().checked_add(1).ok_or_else(budget_exceeded)?;
     reserve_field(row, payload_len, limit)?;
@@ -340,7 +340,7 @@ fn push_str_field(
                     .and_then(|n| row.len().checked_add(n))
                     .is_none_or(|total| total > limit)
                 {
-                    return Err(PostGisError::ResourceLimit(
+                    return Err(PostGisError::resource_limit(
                         "array exceeds record budget".into(),
                     ));
                 }
@@ -666,7 +666,7 @@ mod tests {
                 &column,
                 6,
             ),
-            Err(PostGisError::ResourceLimit(_))
+            Err(error) if error.is_resource_limit()
         ));
         assert_eq!(bounded, [1]);
         Ok(())

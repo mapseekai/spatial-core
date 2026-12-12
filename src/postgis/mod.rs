@@ -1,8 +1,8 @@
 //! Transactional PostGIS ingestion. Callers own the pool and Tokio runtime.
 //!
 //! Writers replace one ordinary table or its rows in one transaction. A returned
-//! report confirms COMMIT; [`PostGisError::CommitOutcomeUnknown`] requires the
-//! caller to reconcile the target before retrying.
+//! report confirms COMMIT. When [`is_outcome_unknown`](crate::control::SpatialError::is_outcome_unknown)
+//! returns true, reconcile the target before retrying.
 //!
 //! ```no_run
 //! use spatial_core::postgis::{PostGisClient, TableName, WriteControl};
@@ -97,13 +97,19 @@ mod test_support {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/points.geojson")
     }
 
+    // SpatiaLite 5.1.0 can call xmlCleanupParser while a parallel VRT reader is active.
+    pub(crate) fn gpkg_options() -> crate::config::gdal::Result<crate::config::gdal::GdalOptions> {
+        crate::config::gdal::GdalOptions::default().set("SPATIALITE_LOAD", "NO")
+    }
+
     pub(crate) fn failing_vector(
         valid_rows: usize,
-    ) -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
+    ) -> anyhow::Result<(tempfile::TempDir, super::vector::VectorSource)> {
         use crate::vector::Translate;
         let directory = tempfile::tempdir()?;
         let geopackage = directory.path().join("points.gpkg");
         let _ = Translate::new(points(), &geopackage)
+            .gdal_options(gpkg_options()?)
             .driver("GPKG")
             .layer_name("points")
             .run()?;
@@ -119,7 +125,8 @@ mod test_support {
 </OGRVRTLayer></OGRVRTDataSource>"#
             ),
         )?;
-        Ok((directory, path))
+        let source = super::vector::VectorSource::new(path).gdal_options(gpkg_options()?);
+        Ok((directory, source))
     }
 
     pub(crate) fn raster_file() -> anyhow::Result<tempfile::NamedTempFile> {

@@ -17,7 +17,10 @@
 ```toml
 [dependencies]
 spatial-core = { path = "../spatial-core", features = ["duckdb"] }
+duckdb = "=1.20000.2"
 ```
+
+**从旧导入路径迁移**　使用参数或显式标注 Arrow 类型的项目需要添加上面的 `duckdb` 直接依赖。将 `spatial_core::duckdb::Value` 改为 `duckdb::types::Value`，将 `spatial_core::duckdb::arrow` 改为 `duckdb::arrow`。参数和批次沿用绑定提供的类型，无需转换。可运行的 [duckdb_vector 示例](../examples/duckdb_vector.rs) 演示了参数绑定和读取 Arrow 列。
 
 Rust 绑定锁定 `duckdb = 1.20000.2`（bundled 引擎 **v2.0.0**，编译 core、Parquet 与 JSON）。多格式 GDAL 读取使用本仓库修补并签名的 `spatial` 扩展，解决原生 GDAL 错误吞噬、部分批次失败、`ST_Read_Meta` 打开选项一致、FlatGeobuf NULL 几何位图以及 Cargo 默认 Debug 宿主跨模块分配器计数问题。修订版本、补丁细节与许可见 [third_party/duckdb-spatial/README.md](../third_party/duckdb-spatial/README.md)。
 
@@ -54,7 +57,8 @@ SPATIAL_CORE_DUCKDB_SPATIAL_PUBLIC_KEY=/your/trusted/spatial-public.pem \
 ## 2. 基本调用与数据源
 
 ```rust,no_run
-use spatial_core::duckdb::{Control, Reader, Session, SessionConfig, Value, VectorSource};
+use duckdb::types::Value;
+use spatial_core::duckdb::{Control, Reader, Session, SessionConfig, VectorSource};
 
 fn analyze() -> spatial_core::duckdb::Result<()> {
     let mut config = SessionConfig::new("/opt/app/duckdb-extensions", "/var/tmp");
@@ -88,7 +92,7 @@ VectorSource::remote("https://example.org/roads.geojson", Reader::Gdal);
 VectorSource::remote("https://example.org/roads.parquet?signature=...", Reader::GeoParquet);
 ```
 
-- **构造与探测**：构造 `VectorSource` 不做 I/O；`inspect` 与 `register` 读取 metadata 或绑定 schema，不强制全量扫描计算行数与范围。`register` 在事务中创建惰性临时 view，不覆盖同名关系；取消时回滚事务，不留孤立 view。若回滚未确认则返回 `Error::Rollback`（同时保留原错误与回滚错误），调用方应关闭 `Session`。
+- **构造与探测**　构造 `VectorSource` 不做 I/O。`inspect` 与 `register` 读取 metadata 或绑定 schema，不强制全量扫描计算行数与范围。`register` 在事务中创建惰性临时 view，不覆盖同名关系。取消时回滚事务。若 `error.rollback_error()` 返回 `Some`，回滚未确认，调用方应关闭 `Session`。
 - **格式与路径**：每次登记一个具体文件或数据集，拒绝本地与 S3 路径中的 glob 字符，拒绝非 UTF-8 本地路径，HTTP 查询参数原样保留。`Reader::Gdal` 覆盖 Spatial 内置 GDAL 驱动（GeoJSON、FlatGeobuf、GeoPackage、Shapefile、KML、GML、CSV 等），其驱动列表独立于系统 GDAL，可通过 `session.capabilities()` 查询。多图层必须按精确名称指定 `layer`；Shapefile 等多文件格式需通过 `sibling_files` 保证旁文件可达；压缩/目录型数据集由调用方显式暂存。
 - **列名归一化**：GDAL 空列名先按绑定层规则填充为 `C<0-based-index>`，再按 Arrow 字段顺序做大小写不敏感去重，冲突列追加 `_N` 后缀。仅真正的几何列获得默认 `geom` 别名，普通 `wkb_geometry` 属性保留原名与原值；通过 `VectorMetadata.geometry_columns` 获取实际几何列名。
 
@@ -138,20 +142,40 @@ session.add_http_secret(HttpSecret {
   - 在 schema、批次消费与文件输出三个入口递归拒绝 `TIMETZ`（Arrow 会丢弃时区偏移）以及 `HUGEINT`/`UHUGEINT`（`Decimal128(38,0)` 无法覆盖完整取值范围；可在 SQL 中显式转为 `VARCHAR` 或 `DECIMAL(38,0)`）。
   - 在文件输出入口递归拒绝 `INTERVAL`（Parquet 编码截断微秒到毫秒）；Arrow 流式消费仍保留微秒。
 - **GeoParquet 写入**：输出标准 **GeoParquet 1.1 WKB**，使用原生 Parquet COPY + `ST_AsWKB` + 显式 `KV_METADATA.geo`（保留所有顶层几何列，未知 CRS 写为 JSON `null`，`geometry_types: []`，省略 bbox，避免 DuckDB 2.0 自动 V1 metadata 遗漏未知 CRS 或全 NULL 几何列）。写入拒绝 M 坐标。
-- **原子发布保护**：输出先写入同文件系统临时目录，关闭并回读核对 schema/类型/CRS 后，通过 hard link 原子发布到新路径，拒绝覆盖已有文件、软链接或硬链接。目标文件系统须支持 hard link；已发布但临时目录清理失败返回 `Error::PublishedCleanup`，操作失败且临时输出清理也失败返回 `Error::Cleanup`（保留主错误与清理错误）。
+- **原子发布保护**　输出先写入同文件系统临时目录，关闭并回读核对 schema/类型/CRS 后，通过 hard link 原子发布到新路径，拒绝覆盖已有文件、软链接或硬链接。目标文件系统须支持 hard link。若 `error.is_published_cleanup()` 为真，目标文件已发布，只有临时目录清理失败，请勿直接重试写入。
 
 ## 5. 流式消费、取消与资源预算
 
 ```rust,ignore
+use duckdb::arrow::record_batch::RecordBatch;
+use spatial_core::duckdb::Error;
+
 let report = session
     .query("SELECT id, geom FROM roads", [])
-    .for_each_batch(&control, |batch| {
-        consume(batch).map_err(|e| Error::Consumer(Box::new(e)))
+    .for_each_batch(&control, |batch: RecordBatch| {
+        consume(batch).map_err(Error::consumer)
     })?;
 ```
 
-- 流式消费基于 `Statement::stream_arrow`（不提前物化全量结果），零行结果仍返回 schema；重导出的 `arrow` 与绑定版本一致。仅最终返回 `Ok` 表示整条查询完成，调用方已消费的前缀不会自动回滚。回调返回错误立即中止，回调 panic 在 Rust 边界安全展开并清理监听。
+- 流式消费基于 `Statement::stream_arrow`，不提前物化全量结果，零行结果仍返回 schema。仅最终返回 `Ok` 表示整条查询完成，调用方已消费的前缀不会自动回滚。回调返回错误立即中止，回调 panic 在 Rust 边界安全展开并清理监听。
 - `Session` 在调用方的 blocking 线程同步执行，一次一条活跃查询。带 `Cancellation` token 的操作通过受控监听线程触发 `InterruptHandle`，任务结束前停止并 join 监听线程再复用连接；原生网络或驱动 I/O 不保证硬实时中断。
-- `SessionConfig` 默认：2 线程、512 MiB buffer-manager、1 GiB spill、30 秒 HTTP 超时、2 次重试。`memory_limit_bytes` 不是进程 RSS 硬限制，排序、聚合与空间连接仍可能物化。`Control::max_bytes` 在流式路径累计 Arrow buffer 字节，在写文件路径检查编码后文件大小；`max_rows` 写文件时最多读取预算 + 1 行后报错，绝不静默截断。
+- `SessionConfig` 默认使用 2 个线程、512 MiB 缓冲池和 1 GiB 临时磁盘空间。HTTP 超时默认为 30 秒，重试 2 次。`memory_limit_bytes` 只约束缓冲池，进程的实际内存占用可能更高。
+- `Control::max_bytes` 在流式查询中累计 Arrow 缓冲区字节数，在写文件时检查编码后的文件大小。
+- 写文件时，`max_rows` 限制查询结果行数。外层查询最多向 `COPY` 提供预算加一行，超限时返回 `ErrorCategory::ResourceLimit` 类错误，不发布截断文件。聚合、排序或空间连接可能扫描全部输入，即使最终只写一行。
+
+## 6. 错误处理迁移
+
+`spatial_core::duckdb::Error` 改为字段私有的结构体。原来匹配枚举变体的代码可导入 `spatial_core::control::{ErrorCategory, SpatialError}`，用 `error.category()` 判断主错误类型，再按需检查以下信息。
+
+| 处理场景 | 调用方式 |
+| --- | --- |
+| 判断失败类型 | `is_invalid_input()`、`is_unsupported()` 和 `is_resource_limit()` 分别判断输入错误、能力不支持和超限。`is_engine()` 和 `is_io()` 区分引擎与文件系统失败。 |
+| 主错误与回溯 | `primary()` 穿过清理、回滚错误返回最初的错误。`backtrace()` 读取当前错误创建时的回溯，启用 `RUST_LIB_BACKTRACE=1` 后可通过 `primary().backtrace()` 查看原始失败位置。 |
+| 引擎执行失败 | `stage()` 提供主错误的执行阶段。`sensitive_diagnostic()` 可能含有 SQL、路径或签名 URL，仅供可信排障人员使用。 |
+| 批次消费失败 | 将 `Error::Consumer(Box::new(e))` 改为 `Error::consumer(e)`。用 `is_consumer()` 判断，再通过 `std::error::Error::source(error.primary())` 获取原始原因。批次回调同时触发取消时，保留消费错误。 |
+| 发布或关闭后清理失败 | `is_published_cleanup()` 表示目标文件已发布。`is_scratch_cleanup()` 表示引擎已关闭但会话临时目录未能移除。`cleanup_error()` 返回文件系统错误。 |
+| 操作失败后清理或回滚也失败 | `has_cleanup_failure()` 标记附加失败。`cleanup_error()` 和 `rollback_error()` 分别保留清理、回滚原因。回滚未确认时 `is_outcome_unknown()` 返回 `true`，即使主错误是取消也应关闭会话。 |
+
+`Display` 和 `Debug` 省略原生诊断及回调和文件系统的错误详情。若自行遍历错误链，记录前应检查回调和文件系统提供的内容是否包含敏感信息。
 
 构建验证与测试方式见 [TESTING.md](TESTING.md)。

@@ -1,4 +1,4 @@
-use super::{DataType, execute::Job, options};
+use super::{execute::Job, options};
 use crate::{
     dataset::{Kind, Source},
     gdal_ext::{
@@ -9,7 +9,10 @@ use crate::{
     },
     operation::{Control, Error, Report, Result, Stage},
 };
-use gdal::{Dataset, DriverManager, raster::RasterCreationOptions};
+use gdal::{
+    Dataset, DriverManager,
+    raster::{GdalDataType, RasterCreationOptions},
+};
 use std::{collections::HashSet, path::Path};
 
 /// Native expression parser; neither dialect executes Python or shell code.
@@ -38,7 +41,7 @@ pub struct Calculate {
     names: Vec<String>,
     expressions: Vec<String>,
     dialect: ExpressionDialect,
-    data_type: DataType,
+    data_type: GdalDataType,
     nodata: Option<f64>,
     policy: NoDataPolicy,
 }
@@ -51,7 +54,7 @@ impl Calculate {
             names: Vec::new(),
             expressions: Vec::new(),
             dialect: ExpressionDialect::default(),
-            data_type: DataType::Float64,
+            data_type: GdalDataType::Float64,
             nodata: None,
             policy: NoDataPolicy::default(),
         }
@@ -73,7 +76,7 @@ impl Calculate {
         self
     }
     /// Select stored output type; arithmetic is floating point.
-    pub fn data_type(mut self, data_type: DataType) -> Self {
+    pub fn data_type(mut self, data_type: GdalDataType) -> Self {
         self.data_type = data_type;
         self
     }
@@ -212,10 +215,10 @@ impl Calculate {
             })
     }
 }
-pub(super) fn validate_type(data_type: DataType) -> Result<()> {
+pub(super) fn validate_type(data_type: GdalDataType) -> Result<()> {
     if matches!(
         data_type,
-        DataType::Unknown | DataType::Int64 | DataType::UInt64
+        GdalDataType::Unknown | GdalDataType::Int64 | GdalDataType::UInt64
     ) {
         Err(Error::unsupported(
             "calculation and classification require a real 8/16/32-bit integer or floating output",
@@ -224,20 +227,24 @@ pub(super) fn validate_type(data_type: DataType) -> Result<()> {
         Ok(())
     }
 }
-pub(super) fn representable(value: f64, data_type: DataType) -> Result<()> {
+pub(super) fn representable(value: f64, data_type: GdalDataType) -> Result<()> {
     let valid = match data_type {
-        DataType::UInt8 => value.fract() == 0. && (0. ..=u8::MAX as f64).contains(&value),
-        DataType::Int8 => value.fract() == 0. && (i8::MIN as f64..=i8::MAX as f64).contains(&value),
-        DataType::UInt16 => value.fract() == 0. && (0. ..=u16::MAX as f64).contains(&value),
-        DataType::Int16 => {
+        GdalDataType::UInt8 => value.fract() == 0. && (0. ..=u8::MAX as f64).contains(&value),
+        GdalDataType::Int8 => {
+            value.fract() == 0. && (i8::MIN as f64..=i8::MAX as f64).contains(&value)
+        }
+        GdalDataType::UInt16 => value.fract() == 0. && (0. ..=u16::MAX as f64).contains(&value),
+        GdalDataType::Int16 => {
             value.fract() == 0. && (i16::MIN as f64..=i16::MAX as f64).contains(&value)
         }
-        DataType::UInt32 => value.fract() == 0. && (0. ..=u32::MAX as f64).contains(&value),
-        DataType::Int32 => {
+        GdalDataType::UInt32 => value.fract() == 0. && (0. ..=u32::MAX as f64).contains(&value),
+        GdalDataType::Int32 => {
             value.fract() == 0. && (i32::MIN as f64..=i32::MAX as f64).contains(&value)
         }
-        DataType::Float32 => value.is_nan() || (value.is_finite() && (value as f32).is_finite()),
-        DataType::Float64 => value.is_finite() || value.is_nan(),
+        GdalDataType::Float32 => {
+            value.is_nan() || (value.is_finite() && (value as f32).is_finite())
+        }
+        GdalDataType::Float64 => value.is_finite() || value.is_nan(),
         _ => false,
     };
     if valid {

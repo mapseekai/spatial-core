@@ -6,6 +6,7 @@ use crate::{
         execution::{close, supported_version},
         output,
         progress::ProgressCallbackState,
+        query::{check_progress, finish_progress},
         raster::utility,
     },
     operation::{Control, Error, ErrorKind, OutputState, Report, Result, Stage},
@@ -13,7 +14,6 @@ use crate::{
 use gdal::{Dataset, Driver, DriverManager};
 use std::{
     ffi::{CStr, CString},
-    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
@@ -95,23 +95,11 @@ impl Job {
             control.check()?;
             let failures = diagnostics.failures();
             let active = control.is_active();
-            let mut callback = |progress| {
-                if control
-                    .cancellation
-                    .is_some_and(crate::control::Cancellation::is_cancelled)
-                {
-                    return false;
-                }
-                control
-                    .callback
-                    .as_mut()
-                    .is_none_or(|callback| matches!(callback(&progress), ControlFlow::Continue(())))
-            };
+            let mut callback = |progress| control.continue_progress(&progress);
             let mut progress =
                 ProgressCallbackState::optional(if active { Some(&mut callback) } else { None });
             let result = execute(&mut prepared, &mut progress);
-            check_progress(&progress)?;
-            result?;
+            finish_progress(&progress, result)?;
             if diagnostics.failures() != failures {
                 return Err(Error::new(
                     ErrorKind::Processing,
@@ -359,17 +347,6 @@ fn native_path(name: &CStr) -> Result<&Path> {
     }
 }
 
-pub(super) fn check_progress(progress: &ProgressCallbackState<'_>) -> Result<()> {
-    if let Some(kind) = progress.interruption() {
-        Err(Error::new(
-            kind,
-            Stage::Execute,
-            "operation interrupted by progress control",
-        ))
-    } else {
-        Ok(())
-    }
-}
 pub(super) fn processing_error(error: gdal::errors::GdalError) -> Error {
     Error::new(
         ErrorKind::Processing,

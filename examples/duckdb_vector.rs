@@ -1,6 +1,10 @@
 //! Run a parameterized vector query and write its results as GeoParquet.
 
-use spatial_core::duckdb::{Control, Reader, Session, SessionConfig, Value, VectorSource};
+use ::duckdb::arrow::array::AsArray;
+use ::duckdb::arrow::datatypes::{Float64Type, Int64Type};
+use ::duckdb::arrow::record_batch::RecordBatch;
+use ::duckdb::types::Value;
+use spatial_core::duckdb::{Control, Error, Reader, Session, SessionConfig, VectorSource};
 
 fn main() -> anyhow::Result<()> {
     let extensions = std::env::var("SPATIAL_CORE_DUCKDB_EXTENSION_DIR")?;
@@ -48,8 +52,18 @@ fn main() -> anyhow::Result<()> {
         &control,
     )?;
     let streamed = session
-        .query("SELECT id, ST_Area(geom) AS area_m2 FROM buffers", [])
-        .for_each_batch(&control, |batch| {
+        .query(
+            "SELECT id::BIGINT, ST_Area(geom) AS area_m2 FROM buffers WHERE id = ?",
+            [Value::BigInt(1)],
+        )
+        .for_each_batch(&control, |batch: RecordBatch| {
+            let ids = batch.column(0).as_primitive::<Int64Type>();
+            let areas = batch.column(1).as_primitive::<Float64Type>();
+            if !ids.iter().zip(areas.iter()).all(|(id, area)| {
+                id == Some(1) && area.is_some_and(|value| value.is_finite() && value > 0.0)
+            }) {
+                return Err(Error::consumer("unexpected id or buffer area"));
+            }
             println!("{} rows, {} fields", batch.num_rows(), batch.num_columns());
             Ok(())
         })?;

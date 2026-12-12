@@ -1,21 +1,20 @@
 use super::{Dimensions, ErrorPolicy, SqlDialect, WriteMode};
-use super::{native, options::TranslateOptions, target};
+use super::{options::TranslateOptions, target};
 #[cfg(test)]
 use crate::gdal_ext::execution::record_close;
-use crate::gdal_ext::execution::{close, supported_version};
+use crate::gdal_ext::execution::{close, supported_version, validate_native_args};
 use crate::{
     config::gdal::GdalOptions,
     dataset::{self, Source},
     gdal_ext::{
         diagnostics::Diagnostics, progress::ProgressCallbackState, vector::translate as ffi,
     },
-    operation::{Control, Error, ErrorKind, OutputState, Progress, Report, Result, Stage},
+    operation::{Control, Error, ErrorKind, OutputState, Report, Result, Stage},
 };
 #[cfg(test)]
 use gdal::Dataset;
 use std::{
     fmt,
-    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
@@ -232,7 +231,7 @@ pub(super) fn execute(
     let version = supported_version()?;
     match &request {
         Request::Typed(options) => options.validate(version)?,
-        Request::Native(args) => native::validate_args(args)?,
+        Request::Native(args) => validate_native_args(args)?,
     }
     let diagnostics = Diagnostics::enter();
     let config_guard = config.enter();
@@ -255,7 +254,6 @@ pub(super) fn execute(
         };
         input = Some(source.open()?);
         let input = input.as_mut().expect("opened source");
-        target::reject_dataset_alias(input, &output_path)?;
         let destination = match &request {
             Request::Typed(options) => {
                 let target = target::prepare(&source, input, &output_path, options)?;
@@ -284,22 +282,14 @@ pub(super) fn execute(
                 }
                 target.name
             }
-            Request::Native(_) => dataset::local_name(&output_path)?,
+            Request::Native(_) => {
+                target::reject_dataset_alias(input, &output_path)?;
+                dataset::local_name(&output_path)?
+            }
         };
         control.check()?;
         let failure_count = diagnostics.failures();
-        let mut callback = |progress: Progress| {
-            if control
-                .cancellation
-                .is_some_and(crate::control::Cancellation::is_cancelled)
-            {
-                return false;
-            }
-            control
-                .callback
-                .as_mut()
-                .is_none_or(|callback| matches!(callback(&progress), ControlFlow::Continue(())))
-        };
+        let mut callback = |progress| control.continue_progress(&progress);
         let mut progress = ProgressCallbackState::new(&mut callback);
         output_state = OutputState::MayHaveChanged;
         let outcome = ffi::translate(
@@ -357,8 +347,9 @@ pub(super) fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{control::Cancellation, vector::NativeTranslate};
+    use crate::{control::Cancellation, operation::Progress, vector::NativeTranslate};
     use gdal::vector::LayerAccess;
+    use std::ops::ControlFlow;
 
     #[test]
     fn explicit_gpkg_fid_preserves_a_conflicting_source_attribute() -> anyhow::Result<()> {
@@ -383,6 +374,42 @@ mod tests {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         values.sort_unstable();
         assert_eq!(values, [100, 200]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn typed_alias_checks_cover_file_lists_and_source_directories_through_links()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let shapes = root.join("shapes");
+        std::fs::create_dir(&shapes)?;
+        let shape = shapes.join("points.shp");
+        let _ = Translate::new(points(&root), &shape).run()?;
+        let dbf = shape.with_extension("dbf");
+        let original = std::fs::read(&dbf)?;
+        std::fs::hard_link(&dbf, root.join("out.dbf"))?;
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink(&root, &linked)?;
+        for parent in [&root, &linked] {
+            let output = parent.join("out.shp");
+            let error = Translate::new(Source::gdal_name(shape.to_str().unwrap()), &output)
+                .clip_source(crate::vector::Clip::Wkt("POINT (0 0)".into()))
+                .run()
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.stage(), Stage::Prepare);
+            assert!(error.to_string().contains("hard links"));
+            assert_eq!(error.output_state(), OutputState::NotModified);
+            assert!(!output.exists());
+            let nested = parent.join("shapes/inside.gpkg");
+            let error = Translate::new(&shapes, &nested).run().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.output_state(), OutputState::NotModified);
+            assert!(!nested.exists());
+        }
+        assert_eq!(std::fs::read(&dbf)?, original);
         Ok(())
     }
 

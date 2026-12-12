@@ -391,7 +391,7 @@ fn select_fields(
     prefix: &str,
 ) -> Result<Vec<Field>> {
     let defn = layer.defn();
-    let all = defn
+    let mut all = defn
         .fields()
         .enumerate()
         .map(|(index, field)| {
@@ -405,10 +405,30 @@ fn select_fields(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let names = selection.map_or_else(
-        || all.iter().map(|f| f.name.clone()).collect(),
-        |v| v.to_vec(),
-    );
+    let ambiguous = |name: &str| {
+        Error::new(
+            ErrorKind::InvalidArgument,
+            Stage::Inspect,
+            format!("selected overlay field {name:?} matches multiple source fields ignoring case"),
+        )
+    };
+    let Some(names) = selection else {
+        // OGR ignores ASCII case. Scan backwards to report the first ambiguous source field.
+        let mut seen = HashSet::with_capacity(all.len());
+        let mut conflict = None;
+        for field in all.iter().rev() {
+            if !seen.insert(field.name.to_ascii_lowercase()) {
+                conflict = Some(&field.name);
+            }
+        }
+        if let Some(name) = conflict {
+            return Err(ambiguous(name));
+        }
+        for field in &mut all {
+            field.name.insert_str(0, prefix);
+        }
+        return Ok(all);
+    };
     names
         .iter()
         .map(|name| {
@@ -423,11 +443,7 @@ fn select_fields(
                 .nth(1)
                 .is_some()
             {
-                return Err(Error::new(
-                    ErrorKind::InvalidArgument,
-                    Stage::Inspect,
-                    format!("selected overlay field {name:?} matches multiple source fields ignoring case"),
-                ));
+                return Err(ambiguous(name));
             }
             Ok(Field {
                 name: format!("{prefix}{name}"),
@@ -536,12 +552,9 @@ mod tests {
         let _ = Overlay::new(LayerSource::new(&a).where_clause("enabled = 1"), &a, &out).run()?;
         let info = super::super::Info::new(&out).run()?;
         assert_eq!(info.value().layers[0].feature_count, Some(1));
-        assert!(
-            info.value().layers[0]
-                .fields
-                .iter()
-                .all(|f| f.field_subtype == gdal_sys::OGRFieldSubType::OFSTBoolean)
-        );
+        let fields = &info.value().layers[0].fields;
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().all(|f| f.field_subtype.name() == "Boolean"));
         let empty = dir.path().join("empty.gpkg");
         let _ = Overlay::new(LayerSource::new(&a).where_clause("enabled = 0"), &a, &empty).run()?;
         assert_eq!(
@@ -680,6 +693,7 @@ mod tests {
         )?;
 
         for overlay in [
+            Overlay::new(&ambiguous, &unambiguous, &output),
             Overlay::new(&ambiguous, &unambiguous, &output).input_fields(["Code"]),
             Overlay::new(&unambiguous, &ambiguous, &output).method_fields(["CODE"]),
             Overlay::new(&unambiguous, &ambiguous, &output)
@@ -688,10 +702,23 @@ mod tests {
         ] {
             let error = overlay.run().unwrap_err();
             assert_eq!(error.kind(), crate::operation::ErrorKind::InvalidArgument);
+            assert_eq!(error.stage(), Stage::Inspect);
             assert_eq!(
                 error.output_state(),
                 crate::operation::OutputState::NotModified
             );
+            assert!(!output.exists());
+        }
+
+        for (names, stage) in [
+            (["code", "Code"], Stage::Prepare),
+            (["Code", "code"], Stage::Inspect),
+        ] {
+            let error = Overlay::new(&ambiguous, &unambiguous, &output)
+                .input_fields(names)
+                .run()
+                .unwrap_err();
+            assert_eq!(error.stage(), stage);
             assert!(!output.exists());
         }
 
@@ -710,6 +737,41 @@ mod tests {
             integer(&feature, feature.field_index("method_Code")?)?,
             Some(33)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wide_overlay_preserves_source_and_explicit_field_order() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("wide.geojson");
+        let method = dir.path().join("method.geojson");
+        let output = dir.path().join("wide.gpkg");
+        let properties = (0..64)
+            .map(|i| format!(r#""col{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        for (path, geometry) in [(&input, SQUARE), (&method, OVERLAP)] {
+            std::fs::write(
+                path,
+                format!(
+                    r#"{{"type":"Feature","properties":{{{properties}}},"geometry":{geometry}}}"#
+                ),
+            )?;
+        }
+        let _ = Overlay::new(&input, &method, &output)
+            .method_fields(["col63", "col2"])
+            .field_prefixes("left_", "right_")
+            .run()?;
+        let dataset = gdal::Dataset::open(&output)?;
+        let mut layer = dataset.layer(0)?;
+        let names: Vec<_> = layer.defn().fields().map(|field| field.name()).collect();
+        let row = layer.features().next().expect("one intersection");
+        assert_eq!(names.len(), 66);
+        for (index, column) in (0..64).chain([63, 2]).enumerate() {
+            let prefix = if index < 64 { "left" } else { "right" };
+            assert_eq!(names[index], format!("{prefix}_col{column}"));
+            assert_eq!(integer(&row, index)?, Some(column));
+        }
         Ok(())
     }
 

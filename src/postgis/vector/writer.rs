@@ -147,7 +147,8 @@ impl<'a> PostGisVectorWriter<'a> {
     ///
     /// # Errors
     /// Returns typed validation/reader/database failures. Cancel then await to
-    /// finish cleanup. A lost COMMIT response returns CommitOutcomeUnknown.
+    /// finish cleanup. Check [`crate::control::SpatialError::is_outcome_unknown`]
+    /// before retrying after a lost COMMIT response.
     pub async fn write(
         self,
         source: VectorSource,
@@ -189,9 +190,10 @@ pub struct VectorWriteReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::SpatialError;
     use crate::postgis::{
-        ColumnName, PostGisError,
-        test_support::{TestDb, failing_vector, json_file, points},
+        ColumnName,
+        test_support::{TestDb, failing_vector, gpkg_options, json_file, points},
         vector::{
             ColumnSchema, CoordinateDimension, GeometryColumn, GeometryKind, PostgresType,
             read_metadata,
@@ -247,10 +249,7 @@ mod tests {
                 .write(VectorSource::new(multiple), &control)
                 .await
                 .unwrap_err();
-            assert!(
-                matches!(error.primary(), PostGisError::Unsupported(_)),
-                "{error:?}"
-            );
+            assert!(error.is_unsupported(), "{error:?}");
             let after = db.pool.get().await?.query_one(&sql, &[]).await?;
             assert_eq!(after.get::<_, &str>(0), before.get::<_, &str>(0));
             assert_eq!(after.get::<_, &str>(1), "POINT(3 4)");
@@ -288,6 +287,8 @@ mod tests {
                 ),
             ] {
                 let path = directory.path().join(format!("{name}.gpkg"));
+                let options = gpkg_options()?;
+                let scope = options.enter();
                 let mut dataset =
                     gdal::DriverManager::get_driver_by_name("GPKG")?.create_vector_only(&path)?;
                 let crs = gdal::spatial_ref::SpatialRef::from_epsg(4326)?;
@@ -302,9 +303,13 @@ mod tests {
                 feature.create(&layer)?;
                 drop(feature);
                 drop(dataset);
+                drop(scope);
                 let report = db
                     .vector(name)?
-                    .write(VectorSource::new(path), &WriteControl::default())
+                    .write(
+                        VectorSource::new(path).gdal_options(options),
+                        &WriteControl::default(),
+                    )
                     .await?;
                 let row = db
                     .pool
@@ -576,10 +581,7 @@ mod tests {
                     .write(source(invalid.path()), &control)
                     .await
                     .unwrap_err();
-                assert!(
-                    matches!(error.primary(), PostGisError::InvalidInput(_)),
-                    "{error:?}"
-                );
+                assert!(error.is_invalid_input(), "{error:?}");
                 read_back().await?;
             }
             Ok::<_, anyhow::Error>(())
@@ -597,15 +599,17 @@ mod tests {
             db.vector("points")?
                 .write(VectorSource::new(points()), &WriteControl::default())
                 .await?;
-            for count in [0, 1] {
-                let (_directory, path) = failing_vector(count)?;
-                assert!(
-                    db.vector("points")?
-                        .options(TestDb::replace())
-                        .write(VectorSource::new(path), &WriteControl::default())
-                        .await
-                        .is_err()
-                );
+            for (count, expected_record) in [(0, 0), (1, 2)] {
+                let (_directory, source) = failing_vector(count)?;
+                let error = db
+                    .vector("points")?
+                    .options(TestDb::replace())
+                    .write(source, &WriteControl::default())
+                    .await
+                    .unwrap_err();
+                assert!(error.is_source(), "{error:?}");
+                assert_eq!(error.record(), Some(expected_record));
+                assert!(std::error::Error::source(error.primary()).is_some());
                 assert_eq!(
                     db.pool
                         .get()
@@ -629,7 +633,7 @@ mod tests {
                 .write(VectorSource::new(points()), &control)
                 .await
                 .unwrap_err();
-            assert!(matches!(error.primary(), PostGisError::Cancelled));
+            assert!(error.is_cancelled());
             assert_eq!(
                 db.pool
                     .get()
@@ -659,7 +663,7 @@ mod tests {
             for name in ["parent", "child", "partitioned", "part", "protected"] {
                 for mode in [WriteMode::ReplaceRows, WriteMode::ReplaceTable] {
                     let error = db.vector(name)?.mode(mode).write(VectorSource::new(points()), &WriteControl::default()).await.unwrap_err();
-                    assert!(matches!(error.primary(), PostGisError::Unsupported(_)), "{name}: {error:?}");
+                    assert!(error.is_unsupported(), "{name}: {error:?}");
                 }
             }
             for (name, expected) in [("child",42),("part",43),("protected",44)] {
@@ -685,7 +689,7 @@ mod tests {
                 for value in invalid {
                     let bad = json_file(&format!(r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{"value":"1.25"}},"geometry":{{"type":"Point","coordinates":[1,2]}}}},{{"type":"Feature","properties":{{"value":"{value}"}},"geometry":{{"type":"Point","coordinates":[1,2]}}}}]}}"#))?;
                     let error = db.vector(name)?.mode(WriteMode::ReplaceRows).schema(schema.clone()).write(VectorSource::new(bad.path()), &WriteControl::default()).await.unwrap_err();
-                    assert!(matches!(error.primary(), PostGisError::InvalidInput(_)), "{error:?}");
+                    assert!(error.is_invalid_input(), "{error:?}");
                     let rows = db.pool.get().await?.query(&format!("SELECT value::float8 FROM {}", db.table(name)?.sql()), &[]).await?;
                     assert_eq!(rows.len(), 1);
                     assert_eq!(rows[0].get::<_, f64>(0), 0.5);

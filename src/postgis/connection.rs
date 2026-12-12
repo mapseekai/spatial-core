@@ -18,11 +18,11 @@ pub(crate) struct SridDefinition {
 impl SridDefinition {
     pub fn validate(self) -> Result<()> {
         let registered = gdal::spatial_ref::SpatialRef::from_wkt(&self.wkt)
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
         let expected = gdal::spatial_ref::SpatialRef::from_epsg(self.srid as u32)
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
         if registered != expected {
-            return Err(PostGisError::SchemaMismatch(
+            return Err(PostGisError::schema_mismatch(
                 "registered SRID differs from its EPSG definition".into(),
             ));
         }
@@ -37,7 +37,7 @@ type Canceller = dyn Fn(CancelToken) -> BoxFuture<'static, std::result::Result<(
 /// Reuses an application pool and a matching TLS connector for query cancellation.
 #[derive(Clone)]
 pub struct PostGisClient {
-    pub(crate) pool: Pool,
+    pool: Pool,
     cancel: Arc<Canceller>,
 }
 
@@ -70,8 +70,8 @@ impl PostGisClient {
     pub(crate) async fn acquire(&self, cancel: &Cancellation) -> Result<ConnectionLease> {
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err(PostGisError::Cancelled),
-            result = self.pool.get() => result.map(ConnectionLease::new).map_err(PostGisError::Pool),
+            _ = cancel.cancelled() => Err(PostGisError::cancelled()),
+            result = self.pool.get() => result.map(ConnectionLease::new).map_err(PostGisError::pool),
         }
     }
 
@@ -85,9 +85,9 @@ impl PostGisClient {
             biased;
             _ = cancel.cancelled() => {
                 match tokio::time::timeout(CLEANUP_TIMEOUT, (self.cancel)(token)).await {
-                    Ok(Ok(())) => Err(PostGisError::Cancelled),
-                    Ok(Err(error)) => Err(PostGisError::Cancelled.with_cleanup(PostGisError::CancelDelivery(error))),
-                    Err(_) => Err(PostGisError::Cancelled.with_cleanup(PostGisError::CleanupTimeout)),
+                    Ok(Ok(())) => Err(PostGisError::cancelled()),
+                    Ok(Err(error)) => Err(PostGisError::cancelled().with_cleanup(PostGisError::cancel_delivery(error))),
+                    Err(_) => Err(PostGisError::cancelled().with_cleanup(PostGisError::cleanup_timeout())),
                 }
             }
             result = operation => result,
@@ -142,11 +142,11 @@ impl Capabilities {
                 .map(|r| r.get::<_, String>(1))
         };
         let geometry = namespace("postgis").ok_or_else(|| {
-            PostGisError::Unsupported("postgis extension is not installed".into())
+            PostGisError::unsupported("postgis extension is not installed".into())
         })?;
         let raster_schema = namespace("postgis_raster");
         if raster && raster_schema.is_none() {
-            return Err(PostGisError::Unsupported(
+            return Err(PostGisError::unsupported(
                 "postgis_raster extension is not installed".into(),
             ));
         }
@@ -183,7 +183,7 @@ impl Capabilities {
             .as_ref()
             .map(|schema| format!("{}.{}", quote(schema), function))
             .ok_or_else(|| {
-                PostGisError::Unsupported("postgis_raster extension is not installed".into())
+                PostGisError::unsupported("postgis_raster extension is not installed".into())
             })
     }
 
@@ -199,19 +199,19 @@ impl Capabilities {
             .await
             .map_err(|e| PostGisError::database(WriteStage::Preparing, e))?;
         let Some(row) = row else {
-            return Err(PostGisError::InvalidInput(format!(
+            return Err(PostGisError::invalid_input(format!(
                 "SRID {srid} is not registered"
             )));
         };
         if row.get::<_, Option<&str>>(0) != Some("EPSG")
             || row.get::<_, Option<i32>>(1) != Some(srid)
         {
-            return Err(PostGisError::Unsupported(
+            return Err(PostGisError::unsupported(
                 "target SRID must map to the same EPSG identifier".into(),
             ));
         }
         let wkt: String = row.get::<_, Option<String>>(2).ok_or_else(|| {
-            PostGisError::SchemaMismatch("registered SRID has no WKT definition".into())
+            PostGisError::schema_mismatch("registered SRID has no WKT definition".into())
         })?;
         Ok(SridDefinition { srid, wkt })
     }
@@ -226,6 +226,31 @@ mod tests {
         test_support::{TestDb, points, raster_file},
         vector::{VectorSource, read_metadata},
     };
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS test database"]
+    async fn failed_pool_initialization_retains_sqlstate() -> anyhow::Result<()> {
+        use deadpool_postgres::{Hook, HookError, Manager, Pool};
+
+        let dsn = std::env::var("SPATIAL_CORE_TEST_POSTGRES_DSN")?;
+        let pool = Pool::builder(Manager::new(dsn.parse()?, tokio_postgres::NoTls))
+            .post_create(Hook::async_fn(|client, _| {
+                Box::pin(async move {
+                    client
+                        .batch_execute("SELECT 1 / 0")
+                        .await
+                        .map_err(HookError::Backend)
+                })
+            }))
+            .build()?;
+        let db = PostGisClient::from_pool(pool, tokio_postgres::NoTls);
+        let Err(error) = db.acquire(&Default::default()).await else {
+            panic!("initialization SQL should fail");
+        };
+        assert!(error.is_pool());
+        assert_eq!(error.sqlstate(), Some("22012"));
+        Ok(())
+    }
 
     #[test]
     fn writer_and_client_debug_only_include_safe_summaries() -> anyhow::Result<()> {
@@ -264,7 +289,7 @@ mod tests {
                 wkt: gdal::spatial_ref::SpatialRef::from_epsg(registered)?.to_wkt()?,
             };
             let mut stream = SourceStream::start(WriteLimits::default(), |metadata, sender| {
-                metadata.send(()).map_err(|_| PostGisError::Cancelled)?;
+                metadata.send(()).map_err(|_| PostGisError::cancelled())?;
                 sender.validate_srid()?;
                 sender.send(vec![1])
             });
@@ -275,7 +300,7 @@ mod tests {
                 assert!(stream.rows.recv().await.is_some());
                 assert_eq!(stream.finish().await?, 1);
             } else {
-                assert!(matches!(result, Err(PostGisError::SchemaMismatch(_))));
+                assert!(matches!(result, Err(error) if error.is_schema_mismatch()));
                 stream.stop().await?;
             }
         }

@@ -1,5 +1,5 @@
 use super::{
-    DataType, PixelValue,
+    PixelValue,
     calculate::{representable, validate_band, validate_type},
     execute::{Job, processing_error},
     options,
@@ -16,7 +16,7 @@ use crate::{
     },
     operation::{Control, Error, Report, Result, Stage},
 };
-use gdal::raster::RasterBand;
+use gdal::raster::{GdalDataType, RasterBand};
 use std::{
     ops::{Bound, RangeBounds},
     path::Path,
@@ -67,7 +67,7 @@ pub struct Reclassify {
     nodata: Option<PixelValue>,
     output_nodata: Option<PixelValue>,
     unmatched: Unmatched,
-    data_type: DataType,
+    data_type: GdalDataType,
 }
 options::debug_builder!(Reclassify);
 impl Reclassify {
@@ -80,7 +80,7 @@ impl Reclassify {
             nodata: None,
             output_nodata: None,
             unmatched: Unmatched::Error,
-            data_type: DataType::Float64,
+            data_type: GdalDataType::Float64,
         }
     }
     /// Select a one-based source band.
@@ -127,7 +127,7 @@ impl Reclassify {
         self
     }
     /// Select stored output type; wide integer arithmetic is not supported.
-    pub fn data_type(mut self, data_type: DataType) -> Self {
+    pub fn data_type(mut self, data_type: GdalDataType) -> Self {
         self.data_type = data_type;
         self
     }
@@ -159,7 +159,7 @@ impl Reclassify {
                     Some(value) => Some(value),
                     None if needs_nodata => Some(match source_nodata {
                         Some(value) => value,
-                        None if matches!(self.data_type, DataType::Float32 | DataType::Float64) => {
+                        None if matches!(self.data_type, GdalDataType::Float32 | GdalDataType::Float64) => {
                             f64::NAN
                         }
                         None => return Err(Error::invalid(
@@ -488,8 +488,8 @@ fn number(value: PixelValue) -> Result<f64> {
         )),
     }
 }
-fn stored(value: f64, data_type: DataType) -> f64 {
-    if data_type == DataType::Float32 {
+fn stored(value: f64, data_type: GdalDataType) -> f64 {
+    if data_type == GdalDataType::Float32 {
         f64::from(value as f32)
     } else {
         value
@@ -623,7 +623,7 @@ mod tests {
     }
     fn check_keep_collision<T: gdal::raster::GdalType + Copy + Into<f64>>(
         values: [T; 4],
-        data_type: DataType,
+        data_type: GdalDataType,
         kept: f64,
     ) -> anyhow::Result<()> {
         use super::super::test_support::{fixture, pixels};
@@ -676,7 +676,7 @@ mod tests {
     fn keep_detects_float32_rounding_to_inherited_nodata() -> anyhow::Result<()> {
         check_keep_collision(
             [16_777_216u32, 16_777_217, 0, 33_554_435],
-            DataType::Float32,
+            GdalDataType::Float32,
             33_554_436.,
         )
     }
@@ -684,13 +684,13 @@ mod tests {
     fn keep_detects_float64_mask_collision_without_rounding() -> anyhow::Result<()> {
         check_keep_collision(
             [16_777_216u32, 16_777_217, 0, 33_554_435],
-            DataType::Float64,
+            GdalDataType::Float64,
             33_554_435.,
         )
     }
     #[test]
     fn keep_detects_uint8_saturation_to_inherited_nodata() -> anyhow::Result<()> {
-        check_keep_collision([255u16, 256, 0, 4], DataType::UInt8, 4.)
+        check_keep_collision([255u16, 256, 0, 4], GdalDataType::UInt8, 4.)
     }
     #[test]
     fn unmatched_policies_and_float32_sentinel_collisions_are_explicit() -> anyhow::Result<()> {
@@ -721,7 +721,7 @@ mod tests {
         let error = Reclassify::new(&source, &out)
             .value(1, 16_777_217)
             .output_nodata(16_777_216)
-            .data_type(DataType::Float32)
+            .data_type(GdalDataType::Float32)
             .run()
             .unwrap_err();
         assert_eq!(
@@ -752,7 +752,7 @@ mod tests {
                     .range(..=1., 10)
                     .range((Bound::Excluded(1.), Bound::Unbounded), 20)
                     .output_nodata(255)
-                    .data_type(DataType::UInt8);
+                    .data_type(GdalDataType::UInt8);
                 if explicit {
                     builder = builder.nodata(7);
                 }
@@ -792,7 +792,7 @@ mod tests {
             .value(2, 20)
             .unmatched(Unmatched::NoData)
             .output_nodata(255)
-            .data_type(DataType::UInt8)
+            .data_type(GdalDataType::UInt8)
             .run()?;
         assert_eq!(
             super::super::test_support::pixels(&output)?,
@@ -827,7 +827,7 @@ mod tests {
             .range(2..=5, 20)
             .unmatched(Unmatched::NoData)
             .output_nodata(255)
-            .data_type(DataType::UInt8)
+            .data_type(GdalDataType::UInt8)
             .run()?;
         assert_eq!(
             super::super::test_support::pixels(&out)?,

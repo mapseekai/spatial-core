@@ -17,6 +17,7 @@ mod source;
 mod target;
 mod translate;
 
+/// Shared scan policy. Prefer [`crate::operation::ScanMode`] in new code.
 pub use crate::operation::ScanMode;
 pub use check_coverage::CheckCoverage;
 pub use check_geometry::{
@@ -24,7 +25,10 @@ pub use check_geometry::{
 };
 pub use clean_coverage::CleanCoverage;
 pub use coverage::{CoverageCheck, CoverageLimits, MergeStrategy};
-pub use info::{FieldInfo, GeometryFieldInfo, Info, LayerInfo, VectorInfo};
+pub use info::{
+    FieldInfo, GeometryFieldInfo, Info, LayerInfo, OgrFieldSubtype, OgrFieldType, OgrGeometryType,
+    VectorInfo,
+};
 pub use native::NativeTranslate;
 pub use options::{Clip, Dimensions, ErrorPolicy, GeometryType, SqlDialect, WriteMode};
 pub use overlay::{Overlay, OverlayOperation};

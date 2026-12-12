@@ -36,19 +36,23 @@ pub enum ErrorCategory {
 /// [`std::error::Error::source`].
 pub trait SpatialError: std::error::Error + Send + Sync {
     /// Coarse machine-readable failure category derived from the primary error.
+    #[must_use]
     fn category(&self) -> ErrorCategory;
 
     /// Whether the primary failure was cooperative cancellation.
+    #[must_use]
     fn is_cancelled(&self) -> bool {
         self.category() == ErrorCategory::Cancelled
     }
 
     /// Whether the final commit/completion outcome is unknown and requires reconciliation.
+    #[must_use]
     fn is_outcome_unknown(&self) -> bool {
         self.category() == ErrorCategory::UnknownOutcome
     }
 
     /// Whether a close, rollback, or temporary-file cleanup failure was also observed.
+    #[must_use]
     fn has_cleanup_failure(&self) -> bool {
         false
     }

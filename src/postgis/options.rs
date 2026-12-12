@@ -58,7 +58,7 @@ impl WriteLimits {
             || max_queued_bytes > tokio::sync::Semaphore::MAX_PERMITS
             || max_records == 0
         {
-            return Err(PostGisError::InvalidInput("invalid write budgets".into()));
+            return Err(PostGisError::invalid_input("invalid write budgets".into()));
         }
         Ok(Self {
             max_record_bytes,

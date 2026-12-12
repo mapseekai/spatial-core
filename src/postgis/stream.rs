@@ -1,5 +1,5 @@
 use super::{PostGisError, Result, WriteLimits, connection::SridDefinition};
-use crate::control::Cancellation;
+use crate::control::{Cancellation, SpatialError};
 use bytes::Bytes;
 use std::sync::{
     Arc,
@@ -31,30 +31,30 @@ impl RowSender {
             .take()
             .expect("SRID checked once")
             .blocking_recv()
-            .map_err(|_| PostGisError::Cancelled)?
+            .map_err(|_| PostGisError::cancelled())?
             .validate()?;
         self.validated
             .take()
             .expect("SRID checked once")
             .send(())
-            .map_err(|_| PostGisError::Cancelled)
+            .map_err(|_| PostGisError::cancelled())
     }
 
     pub fn send(&mut self, row: Vec<u8>) -> Result<()> {
         if self.cancel.is_cancelled() {
-            return Err(PostGisError::Cancelled);
+            return Err(PostGisError::cancelled());
         }
         if row.len() > self.limits.max_record_bytes || self.count >= self.limits.max_records {
-            return Err(PostGisError::ResourceLimit(
+            return Err(PostGisError::resource_limit(
                 "record size or count exceeds write limits".into(),
             ));
         }
         let permit = futures::executor::block_on(async {
             tokio::select! {
                 biased;
-                _ = self.cancel.cancelled() => Err(PostGisError::Cancelled),
+                _ = self.cancel.cancelled() => Err(PostGisError::cancelled()),
                 permit = self.budget.clone().acquire_many_owned(row.len().max(1) as u32) => {
-                    permit.map_err(|_| PostGisError::Cancelled)
+                    permit.map_err(|_| PostGisError::cancelled())
                 }
             }
         })?;
@@ -63,7 +63,7 @@ impl RowSender {
                 bytes: row.into(),
                 _permit: permit,
             })
-            .map_err(|_| PostGisError::Cancelled)?;
+            .map_err(|_| PostGisError::cancelled())?;
         self.count += 1;
         Ok(())
     }
@@ -107,7 +107,7 @@ impl<M: Send + 'static> SourceStream<M> {
         let worker = tokio::task::spawn_blocking(move || {
             // Only the worker or cancellation can claim startup; a cancelled queued reader never opens input.
             if !worker_pending.swap(false, Ordering::AcqRel) || sender.cancel.is_cancelled() {
-                return Err(PostGisError::Cancelled);
+                return Err(PostGisError::cancelled());
             }
             read(metadata, &mut sender)?;
             Ok(sender.count)
@@ -139,7 +139,7 @@ impl<M: Send + 'static> SourceStream<M> {
                 .is_err()
         {
             self.finish().await?;
-            return Err(PostGisError::InvalidInput(
+            return Err(PostGisError::invalid_input(
                 "source did not validate its SRID".into(),
             ));
         }
@@ -151,7 +151,7 @@ impl<M: Send + 'static> SourceStream<M> {
             Ok(metadata) => Ok(metadata),
             Err(_) => {
                 self.finish().await?;
-                Err(PostGisError::InvalidInput(
+                Err(PostGisError::invalid_input(
                     "source produced no schema".into(),
                 ))
             }
@@ -161,7 +161,7 @@ impl<M: Send + 'static> SourceStream<M> {
     pub async fn finish(&mut self) -> Result<u64> {
         let result = self.worker.as_mut().expect("worker joined once").await;
         self.worker.take();
-        result.map_err(PostGisError::Worker)?
+        result.map_err(PostGisError::worker)?
     }
 
     pub async fn stop(&mut self) -> Result<()> {
@@ -177,10 +177,11 @@ impl<M: Send + 'static> SourceStream<M> {
                 return Ok(());
             }
             match worker.await {
-                Ok(Ok(_) | Err(PostGisError::Cancelled)) => (),
+                Ok(Ok(_)) => (),
+                Ok(Err(error)) if error.is_cancelled() && !error.has_cleanup_failure() => (),
                 Ok(Err(error)) => return Err(error),
                 Err(error) if error.is_cancelled() => (),
-                Err(error) => return Err(PostGisError::Worker(error)),
+                Err(error) => return Err(PostGisError::worker(error)),
             }
         }
         Ok(())
@@ -223,7 +224,7 @@ mod tests {
                     let mut stream =
                         SourceStream::start(WriteLimits::default(), move |metadata, _| {
                             reader_ran.store(true, Ordering::Release);
-                            metadata.send(()).map_err(|_| PostGisError::Cancelled)
+                            metadata.send(()).map_err(|_| PostGisError::cancelled())
                         });
                     let result = if stop {
                         tokio::time::timeout(std::time::Duration::from_secs(1), stream.stop()).await
@@ -245,7 +246,7 @@ mod tests {
     #[tokio::test]
     async fn stopping_a_source_releases_a_worker_waiting_for_srid_validation() -> Result<()> {
         let mut stream = SourceStream::start(WriteLimits::default(), |metadata, sender| {
-            metadata.send(()).map_err(|_| PostGisError::Cancelled)?;
+            metadata.send(()).map_err(|_| PostGisError::cancelled())?;
             sender.validate_srid()
         });
         stream.metadata().await?;
@@ -256,11 +257,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopping_a_source_keeps_cleanup_failures_attached_to_cancellation() -> Result<()> {
+        let mut stream = SourceStream::start(WriteLimits::default(), |metadata, sender| {
+            metadata.send(()).map_err(|_| PostGisError::cancelled())?;
+            sender
+                .validate_srid()
+                .map_err(|error| error.with_cleanup(PostGisError::cleanup_timeout()))
+        });
+        stream.metadata().await?;
+        let error = stream.stop().await.expect_err("worker cleanup failed");
+        assert!(error.is_cancelled());
+        assert!(error.has_cleanup_failure());
+        assert!(
+            error
+                .cleanup_error()
+                .is_some_and(PostGisError::is_cleanup_timeout)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stopping_a_warp_preserves_native_cleanup_errors_and_record_zero() -> Result<()> {
+        use crate::operation::{CleanupError, Error, ErrorKind, Stage};
+        use gdal::errors::GdalError;
+        for close_failed in [false, true] {
+            let mut stream =
+                SourceStream::start(WriteLimits::default(), move |metadata, sender| {
+                    metadata.send(()).map_err(|_| PostGisError::cancelled())?;
+                    sender.validate_srid().map_err(|_| {
+                        let mut warp = Error::interrupted(ErrorKind::Cancelled, None);
+                        if close_failed {
+                            warp.cleanup.push(CleanupError {
+                                stage: Stage::CloseOutput,
+                                source: GdalError::BadArgument("private warp path".into()),
+                            });
+                        }
+                        PostGisError::from_source(0, warp)
+                    })
+                });
+            stream.metadata().await?;
+            let stopped = stream.stop().await;
+            if close_failed {
+                let error =
+                    stopped.expect_err("warp close failure must survive stopping the stream");
+                assert!(error.is_cancelled());
+                assert!(error.has_cleanup_failure());
+                assert_eq!(error.record(), Some(0));
+                // write() can observe cancellation before stop() reports the worker's failure.
+                let error = PostGisError::cancelled().with_cleanup(error);
+                assert!(error.is_cancelled() && error.has_cleanup_failure());
+                assert_eq!(error.primary().record(), None);
+                let warp = error
+                    .cleanup_error()
+                    .and_then(std::error::Error::source)
+                    .and_then(|cause| cause.downcast_ref::<Error>())
+                    .expect("original warp error");
+                assert_eq!(warp.cleanup_errors()[0].stage, Stage::CloseOutput);
+                assert!(!format!("{error} {error:?} {error:#?}").contains("private warp path"));
+            } else {
+                stopped?;
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dropping_a_stream_wakes_a_worker_waiting_on_bytes() -> Result<()> {
         let (finished, done) = oneshot::channel();
         let mut stream =
             SourceStream::start(WriteLimits::try_new(8, 8, 10)?, move |metadata, sender| {
-                metadata.send(()).map_err(|_| PostGisError::Cancelled)?;
+                metadata.send(()).map_err(|_| PostGisError::cancelled())?;
                 let result = (|| {
                     sender.send(vec![1; 8])?;
                     sender.send(vec![2; 8])
@@ -283,9 +349,9 @@ mod tests {
     #[tokio::test]
     async fn worker_error_and_panic_are_not_successful_eof() -> Result<()> {
         let mut stream = SourceStream::start(WriteLimits::default(), |metadata, sender| {
-            metadata.send(()).map_err(|_| PostGisError::Cancelled)?;
+            metadata.send(()).map_err(|_| PostGisError::cancelled())?;
             sender.send(vec![1])?;
-            Err(PostGisError::InvalidInput(
+            Err(PostGisError::invalid_input(
                 "reader failed after one row".into(),
             ))
         });
@@ -294,21 +360,24 @@ mod tests {
         assert!(stream.rows.recv().await.is_none());
         assert!(matches!(
             stream.finish().await,
-            Err(PostGisError::InvalidInput(_))
+            Err(error) if error.is_invalid_input()
         ));
         let mut stream =
             SourceStream::<()>::start(WriteLimits::default(), |_, _| panic!("reader panic"));
-        assert!(matches!(
-            stream.metadata().await,
-            Err(PostGisError::Worker(_))
-        ));
+        let error = stream.metadata().await.expect_err("reader panicked");
+        assert!(error.is_worker());
+        assert!(
+            std::error::Error::source(&error)
+                .is_some_and(|source| source.is::<tokio::task::JoinError>())
+        );
+        assert!(!format!("{error} {error:?} {error:#?}").contains("reader panic"));
         Ok(())
     }
 
     #[tokio::test]
     async fn record_count_limit_fails_the_entire_stream() -> Result<()> {
         let mut stream = SourceStream::start(WriteLimits::try_new(1, 8, 2)?, |metadata, sender| {
-            metadata.send(()).map_err(|_| PostGisError::Cancelled)?;
+            metadata.send(()).map_err(|_| PostGisError::cancelled())?;
             for _ in 0..3 {
                 sender.send(vec![1])?;
             }
@@ -322,7 +391,7 @@ mod tests {
         assert_eq!(count, 2);
         assert!(matches!(
             stream.finish().await,
-            Err(PostGisError::ResourceLimit(_))
+            Err(error) if error.is_resource_limit()
         ));
         Ok(())
     }

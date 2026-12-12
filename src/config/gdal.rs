@@ -3,35 +3,128 @@ use crate::control::{ErrorCategory, SpatialError};
 use gdal::config::set_config_option;
 use gdal::errors::GdalError;
 use std::{
+    backtrace::Backtrace,
     ffi::{CStr, CString, NulError},
+    fmt, io,
     marker::PhantomData,
     path::Path,
     rc::Rc,
 };
 
-/// Errors produced when validating or applying explicit GDAL configuration.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum ConfigError {
-    /// Option key, value, or file path failed validation.
-    #[error("invalid GDAL configuration: {0}")]
-    InvalidOption(&'static str),
-    /// Embedded NUL from a C string conversion that retains the input bytes.
-    #[error("GDAL configuration string contains NUL: {0}")]
-    EmbeddedNul(#[from] NulError),
-    /// GDAL rejected the process-wide configuration call.
-    #[error("GDAL configuration failed: {0}")]
-    Gdal(#[from] GdalError),
+/// Failure while validating or applying explicit GDAL configuration.
+///
+/// Keys and values rejected during option validation are discarded. The cause
+/// of a filesystem or driver failure is available through [`std::error::Error::source`].
+#[must_use]
+pub struct ConfigError {
+    kind: Kind,
+    backtrace: Backtrace,
 }
 
-const OPTION_NUL: ConfigError =
-    ConfigError::InvalidOption("GDAL option contains an embedded NUL byte");
+enum Kind {
+    InvalidOption(&'static str),
+    EmbeddedNul(NulError),
+    FileProbe(io::Error),
+    Gdal(GdalError),
+}
+
+impl ConfigError {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            backtrace: Backtrace::capture(),
+        }
+    }
+
+    fn invalid(message: &'static str) -> Self {
+        Self::new(Kind::InvalidOption(message))
+    }
+
+    fn option_nul() -> Self {
+        Self::invalid("GDAL option contains an embedded NUL byte")
+    }
+
+    fn from_gdal(error: GdalError) -> Self {
+        match error {
+            GdalError::FfiNulError(_) => Self::option_nul(),
+            error => Self::new(Kind::Gdal(error)),
+        }
+    }
+
+    /// Trace at the failure site, when enabled by the Rust runtime.
+    pub fn backtrace(&self) -> &Backtrace {
+        &self.backtrace
+    }
+
+    /// Whether an option or the encoding of a path failed validation.
+    #[must_use]
+    pub fn is_invalid_option(&self) -> bool {
+        matches!(self.kind, Kind::InvalidOption(_))
+    }
+
+    /// Whether converting a file path to a C string encountered NUL.
+    #[must_use]
+    pub fn is_embedded_nul(&self) -> bool {
+        matches!(self.kind, Kind::EmbeddedNul(_))
+    }
+
+    /// Whether the filesystem probe failed before GDAL could load a file.
+    #[must_use]
+    pub fn is_file_probe(&self) -> bool {
+        matches!(self.kind, Kind::FileProbe(_))
+    }
+
+    /// Whether GDAL rejected a configuration call.
+    #[must_use]
+    pub fn is_gdal(&self) -> bool {
+        matches!(self.kind, Kind::Gdal(_))
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            Kind::InvalidOption(reason) => write!(f, "invalid GDAL configuration: {reason}"),
+            Kind::EmbeddedNul(_) => f.write_str("GDAL configuration path contains NUL"),
+            Kind::FileProbe(_) => f.write_str("cannot inspect GDAL configuration file"),
+            Kind::Gdal(_) => f.write_str("GDAL configuration failed"),
+        }
+    }
+}
+
+impl fmt::Debug for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ConfigError")
+            .field(&format_args!("{self}"))
+            .finish()
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.kind {
+            Kind::InvalidOption(_) => None,
+            Kind::EmbeddedNul(e) => Some(e),
+            Kind::FileProbe(e) => Some(e),
+            Kind::Gdal(e) => Some(e),
+        }
+    }
+}
+
+impl From<NulError> for ConfigError {
+    fn from(error: NulError) -> Self {
+        Self::new(Kind::EmbeddedNul(error))
+    }
+}
 
 impl SpatialError for ConfigError {
     fn category(&self) -> ErrorCategory {
-        match self {
-            Self::InvalidOption(_) | Self::EmbeddedNul(_) => ErrorCategory::InvalidInput,
-            Self::Gdal(_) => ErrorCategory::Execution,
+        match &self.kind {
+            Kind::InvalidOption(_) | Kind::EmbeddedNul(_) => ErrorCategory::InvalidInput,
+            Kind::FileProbe(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                ErrorCategory::InvalidInput
+            }
+            Kind::Gdal(_) | Kind::FileProbe(_) => ErrorCategory::Execution,
         }
     }
 }
@@ -60,7 +153,7 @@ impl GdalOptions {
     /// Use [`Self::try_set`] to keep the options available after a validation error.
     ///
     /// # Errors
-    /// Returns [`ConfigError::InvalidOption`] for an empty key or an embedded NUL
+    /// Returns an [invalid option error](ConfigError::is_invalid_option) for an empty key or an embedded NUL
     /// byte in the key or value. The error omits the key and value.
     pub fn set(mut self, key: &str, value: &str) -> Result<Self> {
         self.try_set(key, value)?;
@@ -81,13 +174,13 @@ impl GdalOptions {
     /// ```
     ///
     /// # Errors
-    /// Returns [`ConfigError::InvalidOption`] for an empty key or an embedded NUL
+    /// Returns an [invalid option error](ConfigError::is_invalid_option) for an empty key or an embedded NUL
     /// byte. The error omits the key and value. Existing options remain intact.
     pub fn try_set(&mut self, key: &str, value: &str) -> Result<()> {
         if key.is_empty() {
-            return Err(ConfigError::InvalidOption("GDAL option key is empty"));
+            return Err(ConfigError::invalid("GDAL option key is empty"));
         }
-        let option = |text: &str| CString::new(text).map_err(|_| OPTION_NUL);
+        let option = |text: &str| CString::new(text).map_err(|_| ConfigError::option_nul());
         self.0.push((option(key)?, option(value)?));
         Ok(())
     }
@@ -148,14 +241,11 @@ impl Drop for ThreadOptions {
 /// Options applied before an error remain in effect.
 ///
 /// # Errors
-/// Returns [`ConfigError::InvalidOption`] for an embedded NUL byte in a key or
+/// Returns an [invalid option error](ConfigError::is_invalid_option) for an embedded NUL byte in a key or
 /// value. This error omits the key and value.
 pub fn apply_gdal_options(options: &[(&str, &str)]) -> Result<()> {
     for (key, value) in options {
-        set_config_option(key, value).map_err(|error| match error {
-            GdalError::FfiNulError(_) => OPTION_NUL,
-            error => error.into(),
-        })?;
+        set_config_option(key, value).map_err(ConfigError::from_gdal)?;
     }
     Ok(())
 }
@@ -175,9 +265,13 @@ pub fn apply_gdal_options(options: &[(&str, &str)]) -> Result<()> {
 /// variables (`true`) or not (`false`).
 ///
 /// # Errors
-/// If the file exists, its path must be valid UTF-8 and contain no NUL bytes.
+/// Missing files are skipped. Other filesystem probe errors are returned as
+/// [file probe failures](ConfigError::is_file_probe). Existing paths must be valid UTF-8 without NUL bytes.
 pub fn load_config_file(path: &Path, override_env: bool) -> Result<()> {
-    if !path.exists() {
+    if !path
+        .try_exists()
+        .map_err(|error| ConfigError::new(Kind::FileProbe(error)))?
+    {
         tracing::warn!(
             path = %path.display(),
             "GDAL config file not found, skipping"
@@ -185,9 +279,10 @@ pub fn load_config_file(path: &Path, override_env: bool) -> Result<()> {
         return Ok(());
     }
 
-    let c_path = CString::new(path.to_str().ok_or(ConfigError::InvalidOption(
-        "GDAL config file path is not valid UTF-8",
-    ))?)?;
+    let c_path = CString::new(
+        path.to_str()
+            .ok_or_else(|| ConfigError::invalid("GDAL config file path is not valid UTF-8"))?,
+    )?;
 
     // SAFETY: the NUL-terminated path remains alive throughout the synchronous load.
     unsafe {
@@ -207,7 +302,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn in_place_options_can_be_retried_after_validation_fails() -> Result<()> {
+    fn in_place_options_can_be_retried_after_validation_fails() -> anyhow::Result<()> {
         let key = "SPATIAL_CORE_TEST_OPTION_RETRY";
         let mut options = GdalOptions::default().set(key, "initial")?;
         for (key, value) in [("", "x"), ("a\0b", "x"), (key, "x\0y")] {
@@ -233,19 +328,23 @@ mod tests {
     }
 
     #[test]
-    fn worker_options_restore_after_unwind_and_do_not_expose_values() -> Result<()> {
+    fn worker_options_restore_after_unwind_and_do_not_expose_values() -> anyhow::Result<()> {
         let key = "SPATIAL_CORE_TEST_PRIVATE";
         gdal::config::set_thread_local_config_option(key, "original")?;
         let options = GdalOptions::default().set(key, "secret")?;
         assert!(!format!("{options:?}").contains("secret"));
-        let _ = std::panic::catch_unwind(|| {
+        let panic = std::panic::catch_unwind(|| {
             let _scope = options.enter();
             assert_eq!(
                 gdal::config::get_thread_local_config_option(key, "").unwrap(),
                 "secret"
             );
             panic!("exercise restoration");
-        });
+        })
+        .expect_err("the test must trigger unwinding");
+        if panic.downcast_ref::<&str>() != Some(&"exercise restoration") {
+            std::panic::resume_unwind(panic);
+        }
         assert_eq!(
             gdal::config::get_thread_local_config_option(key, "")?,
             "original"

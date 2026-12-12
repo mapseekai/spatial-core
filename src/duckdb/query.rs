@@ -5,11 +5,12 @@ use ::duckdb::{
     arrow::{datatypes::SchemaRef, record_batch::RecordBatch},
     core::{LogicalTypeHandle, LogicalTypeId},
     params_from_iter,
+    types::Value,
 };
 
 use crate::control::Cancellation;
 
-use super::{Error, Result, Session, Value};
+use super::{Error, Result, Session};
 
 /// Per-operation cancellation and output budgets. Limits reject excess output;
 /// they do not bound DuckDB's intermediate allocations or a consumer's retention.
@@ -56,9 +57,9 @@ impl<'a> Control<'a> {
         self
     }
 
-    pub(crate) fn check(&self) -> Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         if self.cancellation.is_some_and(Cancellation::is_cancelled) {
-            Err(Error::Cancelled)
+            Err(Error::cancelled())
         } else {
             Ok(())
         }
@@ -88,9 +89,9 @@ pub struct QueryReport {
 /// Use DuckDB Spatial functions directly; SQL semantics and units are explicit.
 #[must_use = "queries do not execute until consumed or exported"]
 pub struct Query<'a> {
-    pub(crate) session: &'a mut Session,
-    pub(crate) sql: String,
-    pub(crate) parameters: Vec<Value>,
+    pub(super) session: &'a mut Session,
+    pub(super) sql: String,
+    pub(super) parameters: Vec<Value>,
 }
 
 impl fmt::Debug for Query<'_> {
@@ -131,7 +132,7 @@ impl Query<'_> {
     /// Consume one native Arrow batch at a time, without materializing a Vec.
     /// A callback can already have consumed a prefix when an error is returned;
     /// only an Ok report means the complete query succeeded. Panics unwind in Rust.
-    /// A callback's [Error::Consumer] takes precedence over cancellation
+    /// A callback's [`Error::consumer`] takes precedence over cancellation
     /// observed after the callback returns.
     ///
     /// # Errors
@@ -168,19 +169,19 @@ impl Query<'_> {
                 report.rows = report
                     .rows
                     .checked_add(batch.num_rows() as u64)
-                    .ok_or(Error::LimitExceeded("row counter"))?;
+                    .ok_or_else(|| Error::limit_exceeded("row counter"))?;
                 report.arrow_bytes = report
                     .arrow_bytes
                     .checked_add(batch.get_array_memory_size() as u64)
-                    .ok_or(Error::LimitExceeded("byte counter"))?;
+                    .ok_or_else(|| Error::limit_exceeded("byte counter"))?;
                 if control.max_rows.is_some_and(|limit| report.rows > limit) {
-                    return Err(Error::LimitExceeded("row budget"));
+                    return Err(Error::limit_exceeded("row budget"));
                 }
                 if control
                     .max_bytes
                     .is_some_and(|limit| report.arrow_bytes > limit)
                 {
-                    return Err(Error::LimitExceeded("Arrow byte budget"));
+                    return Err(Error::limit_exceeded("Arrow byte budget"));
                 }
                 consume(batch)?;
                 report.batches += 1;
@@ -191,7 +192,7 @@ impl Query<'_> {
     }
 }
 
-pub(crate) fn schema(
+pub(super) fn schema(
     connection: &Connection,
     sql: &str,
     parameters: &[Value],
@@ -219,10 +220,10 @@ pub(crate) fn schema(
 
 fn check_arrow_type(data_type: &LogicalTypeHandle) -> Result<()> {
     match data_type.id() {
-        LogicalTypeId::TimeTZ => Err(Error::Unsupported(
+        LogicalTypeId::TimeTZ => Err(Error::unsupported(
             "TIMETZ loses its offset in Arrow; cast it explicitly before reading",
         )),
-        LogicalTypeId::Hugeint | LogicalTypeId::UHugeint => Err(Error::Unsupported(
+        LogicalTypeId::Hugeint | LogicalTypeId::UHugeint => Err(Error::unsupported(
             "Arrow Decimal128(38,0) cannot represent the full HUGEINT or UHUGEINT range; cast to VARCHAR to preserve all digits",
         )),
         _ => (0..data_type.num_children())
@@ -230,7 +231,7 @@ fn check_arrow_type(data_type: &LogicalTypeHandle) -> Result<()> {
     }
 }
 
-pub(crate) fn controlled<T>(
+pub(super) fn controlled<T>(
     connection: &Connection,
     control: &Control<'_>,
     run: impl FnOnce() -> Result<T>,
@@ -263,8 +264,8 @@ pub(crate) fn controlled<T>(
         drop(stop);
         monitor
             .join()
-            .map_err(|_| Error::InvalidInput("cancellation monitor panicked"))?;
-        if !matches!(&result, Err(Error::Consumer(_))) {
+            .map_err(|_| Error::invalid_input("cancellation monitor panicked"))?;
+        if !result.as_ref().is_err_and(Error::is_consumer) {
             control.check()?;
         }
         result
@@ -274,6 +275,7 @@ pub(crate) fn controlled<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::{ErrorCategory, SpatialError};
     use crate::duckdb::session::test_session;
 
     #[test]
@@ -286,11 +288,11 @@ mod tests {
             ("SELECT {'ids': [?::UHUGEINT]}", u128::MAX.to_string()),
             ("SELECT ?::HUGEINT WHERE false", i128::MIN.to_string()),
         ] {
-            assert!(
-                matches!(
-                    schema(&connection, sql, &[Value::Text(value)]),
-                    Err(Error::Unsupported(_))
-                ),
+            assert_eq!(
+                schema(&connection, sql, &[Value::Text(value)])
+                    .unwrap_err()
+                    .category(),
+                ErrorCategory::Unsupported,
                 "{sql}"
             );
         }
@@ -299,7 +301,7 @@ mod tests {
     #[test]
     #[ignore = "requires version-matched Spatial/httpfs extensions"]
     fn native_128_bit_integers_require_an_explicit_cast_for_arrow_output() {
-        use crate::duckdb::arrow::{array::AsArray, datatypes::Decimal128Type};
+        use ::duckdb::arrow::{array::AsArray, datatypes::Decimal128Type};
 
         let directory = tempfile::tempdir().unwrap();
         let mut session = test_session(directory.path());
@@ -310,7 +312,7 @@ mod tests {
             .for_each_batch(&control, |batch| {
                 panic!("UHUGEINT reached the consumer: {:?}", batch.column(0));
             });
-        assert!(matches!(result, Err(Error::Unsupported(_))));
+        assert_eq!(result.unwrap_err().category(), ErrorCategory::Unsupported);
 
         let path = directory.path().join("ids.parquet");
         let result = session
@@ -319,7 +321,10 @@ mod tests {
                 [Value::Text(i128::MIN.to_string())],
             )
             .write_geoparquet(&path, &control);
-        assert!(matches!(result, Err(Error::Unsupported(_))));
+        let error = result.unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::Unsupported);
+        assert!(error.is_unsupported());
+        assert!(!error.has_cleanup_failure());
         assert!(!path.exists());
 
         let largest_decimal = 10_i128.pow(38) - 1;
@@ -347,7 +352,7 @@ mod tests {
     #[test]
     #[ignore = "requires version-matched Spatial/httpfs extensions"]
     fn native_timetz_is_rejected_before_arrow_erases_offsets() {
-        use crate::duckdb::arrow::array::{IntervalMonthDayNanoArray, Time64MicrosecondArray};
+        use ::duckdb::arrow::array::{IntervalMonthDayNanoArray, Time64MicrosecondArray};
         let directory = tempfile::tempdir().unwrap();
         let mut session = test_session(directory.path());
         for sql in [
@@ -356,26 +361,34 @@ mod tests {
             "SELECT map(['time'], ['12:34:56.123456+05:30'::TIMETZ]) AS times",
             "SELECT union_value(time := '12:34:56.123456+05:30'::TIMETZ) AS time",
         ] {
-            assert!(matches!(
-                session.query(sql, []).schema(&Control::default()),
-                Err(Error::Unsupported(_))
-            ));
-            assert!(matches!(
+            assert_eq!(
                 session
                     .query(sql, [])
-                    .for_each_batch(&Control::default(), |_| panic!("TIMETZ escaped validation")),
-                Err(Error::Unsupported(_))
-            ));
+                    .schema(&Control::default())
+                    .unwrap_err()
+                    .category(),
+                ErrorCategory::Unsupported
+            );
+            assert_eq!(
+                session
+                    .query(sql, [])
+                    .for_each_batch(&Control::default(), |_| panic!("TIMETZ escaped validation"))
+                    .unwrap_err()
+                    .category(),
+                ErrorCategory::Unsupported
+            );
         }
-        assert!(matches!(
+        assert_eq!(
             session
                 .query(
                     "SELECT ?::TIMETZ WHERE false",
                     [Value::Text("12:00:00+05:30".into())]
                 )
-                .schema(&Control::default()),
-            Err(Error::Unsupported(_))
-        ));
+                .schema(&Control::default())
+                .unwrap_err()
+                .category(),
+            ErrorCategory::Unsupported
+        );
         // Ordinary TIME and Arrow INTERVAL retain their precision and remain supported.
         session
             .query(
@@ -427,15 +440,16 @@ mod tests {
             let result = session
                 .query("SELECT sum(sin(i)) FROM range(10000000000) t(i)", [])
                 .for_each_batch(&control, |_| Ok(()));
-            assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+            assert!(result.unwrap_err().is_cancelled());
             assert!(started.elapsed() < Duration::from_secs(10));
         });
-        assert!(matches!(
+        assert!(
             session
                 .query("SELECT 1", [])
-                .for_each_batch(&control, |_| Ok(())),
-            Err(Error::Cancelled)
-        ));
+                .for_each_batch(&control, |_| Ok(()))
+                .unwrap_err()
+                .is_cancelled()
+        );
         let report = session
             .query("SELECT 42", [])
             .for_each_batch(&Control::default(), |_| Ok(()))
@@ -453,7 +467,7 @@ mod tests {
         let mut seen = 0;
         let result = session.query("SELECT CASE WHEN i < 1000000 THEN i ELSE error('late fixture error') END FROM range(2000000) t(i)", [])
             .for_each_batch(&control, |batch| { seen += batch.num_rows(); Ok(()) });
-        assert!(matches!(result, Err(Error::Engine { .. })));
+        assert!(result.unwrap_err().is_engine());
         let interrupt = session.connection.interrupt_handle();
         seen = 0;
         let result = session
@@ -467,23 +481,13 @@ mod tests {
             seen > 0,
             "test must exercise failure after an emitted prefix"
         );
-        assert!(
-            matches!(
-                result,
-                Err(Error::Engine {
-                    stage: "fetch Arrow batch",
-                    ..
-                })
-            ),
-            "{result:?}"
-        );
+        assert_eq!(result.unwrap_err().stage(), Some("fetch Arrow batch"));
         let result = session
             .query("SELECT * FROM range(10000)", [])
-            .for_each_batch(&control, |_| Err(Error::InvalidInput("consumer stopped")));
-        assert!(matches!(
-            result,
-            Err(Error::InvalidInput("consumer stopped"))
-        ));
+            .for_each_batch(&control, |_| Err(Error::invalid_input("consumer stopped")));
+        let error = result.unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::InvalidInput);
+        assert_eq!(error.to_string(), "invalid DuckDB input: consumer stopped");
         for control in [
             Control {
                 max_rows: Some(1),
@@ -494,12 +498,14 @@ mod tests {
                 ..Control::default()
             },
         ] {
-            assert!(matches!(
+            assert_eq!(
                 session
                     .query("SELECT * FROM range(100)", [])
-                    .for_each_batch(&control, |_| Ok(())),
-                Err(Error::LimitExceeded(_))
-            ));
+                    .for_each_batch(&control, |_| Ok(()))
+                    .unwrap_err()
+                    .category(),
+                ErrorCategory::ResourceLimit
+            );
         }
         let report = session
             .query("SELECT ?::BIGINT AS id WHERE false", [Value::BigInt(7)])
@@ -520,14 +526,13 @@ mod tests {
             .query("SELECT 1", [])
             .for_each_batch(&Control::from(&token), |_| {
                 token.cancel();
-                Err(Error::Consumer(
-                    std::io::Error::other("batch rejected").into(),
-                ))
+                Err(Error::consumer(std::io::Error::other("batch rejected")))
             });
-        assert!(matches!(
-            result,
-            Err(Error::Consumer(error)) if error.to_string() == "batch rejected"
-        ));
+        let error = result.unwrap_err();
+        assert!(error.is_consumer());
+        let cause = std::error::Error::source(&error).unwrap();
+        assert!(cause.is::<std::io::Error>());
+        assert_eq!(cause.to_string(), "batch rejected");
 
         let token = Cancellation::default();
         let result = session
@@ -536,7 +541,7 @@ mod tests {
                 token.cancel();
                 Ok(())
             });
-        assert!(matches!(result, Err(Error::Cancelled)));
+        assert!(result.unwrap_err().is_cancelled());
         session.close().unwrap();
     }
 
@@ -555,7 +560,10 @@ mod tests {
                 |_| panic!("fixture panic"),
             )
         }));
-        assert!(result.is_err());
+        let panic = result.expect_err("the batch consumer must panic");
+        if panic.downcast_ref::<&str>() != Some(&"fixture panic") {
+            std::panic::resume_unwind(panic);
+        }
         token.cancel();
         assert_eq!(
             session
@@ -571,7 +579,7 @@ mod tests {
     #[test]
     #[ignore = "requires version-matched Spatial/httpfs extensions"]
     fn spatial_sql_defines_boundary_clip_dissolve_buffer_and_transform_semantics() {
-        use crate::duckdb::arrow::array::{Float64Array, Int64Array};
+        use ::duckdb::arrow::array::{Float64Array, Int64Array};
         let directory = tempfile::tempdir().unwrap();
         let mut session = test_session(directory.path());
         session.connection.execute_batch(

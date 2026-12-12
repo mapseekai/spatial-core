@@ -1,75 +1,24 @@
 use super::super::ffi::last_null_pointer_err;
-use crate::gdal_ext::progress::{GDAL_PROGRESS_TRAMPOLINE, ProgressCallbackState};
-use crate::raster::convert::GdalOperationProgress;
-use gdal::{
-    Dataset,
-    errors::{GdalError, Result},
-};
-use gdal_sys::{GDALTranslate, GDALTranslateOptions};
-use std::{
-    ffi::CStr,
-    ptr::{null, null_mut},
-};
+use gdal::{Dataset, errors::Result};
+use gdal_sys::GDALTranslate;
+use std::{ffi::CStr, ptr::null_mut};
 
 pub(crate) use super::utility::TranslateOptions;
-
-impl TryFrom<Vec<&str>> for TranslateOptions {
-    type Error = GdalError;
-
-    fn try_from(value: Vec<&str>) -> Result<Self> {
-        TranslateOptions::try_new(value)
-    }
-}
 
 /// Convert a raster using [GDALTranslate] and the [gdal_translate options].
 ///
 /// [GDALTranslate]: https://gdal.org/en/stable/api/gdal_utils.html#_CPPv413GDALTranslatePKc12GDALDatasetHPK20GDALTranslateOptionsPi
 /// [gdal_translate options]: https://gdal.org/en/stable/programs/gdal_translate.html
-pub(crate) fn translate(
-    src: &Dataset,
-    path: &CStr,
-    options: Option<TranslateOptions>,
-) -> Result<Dataset> {
-    _translate(src, path, options.as_ref())
-}
-
-pub(crate) fn translate_with_progress<F>(
-    src: &Dataset,
-    path: &CStr,
-    options: Option<TranslateOptions>,
-    mut progress: F,
-) -> Result<Dataset>
-where
-    F: FnMut(GdalOperationProgress) -> bool + Send,
-{
-    let mut options = match options {
-        Some(options) => options,
-        None => TranslateOptions::try_new(std::iter::empty::<&str>())?,
-    };
-
-    let mut progress_state = ProgressCallbackState::new(&mut progress);
-    // SAFETY: the callback and its exclusive state live through the synchronous _translate call.
-    unsafe {
-        options.set_progress(GDAL_PROGRESS_TRAMPOLINE, progress_state.user_data());
-    }
-
-    let result = _translate(src, path, Some(&options));
-    progress_state.check()?;
-    result
-}
-
-fn _translate(
-    datasets: &Dataset,
-    path: &CStr,
-    options: Option<&TranslateOptions>,
-) -> Result<Dataset> {
-    let c_options = options
-        .map(|x| x.c_options as *const GDALTranslateOptions)
-        .unwrap_or(null());
-
+pub(crate) fn translate(src: &Dataset, path: &CStr, options: TranslateOptions) -> Result<Dataset> {
     // SAFETY: source, path and options handles remain valid throughout this synchronous call.
-    let dataset_out =
-        unsafe { GDALTranslate(path.as_ptr(), datasets.c_dataset(), c_options, null_mut()) };
+    let dataset_out = unsafe {
+        GDALTranslate(
+            path.as_ptr(),
+            src.c_dataset(),
+            options.c_options,
+            null_mut(),
+        )
+    };
 
     if dataset_out.is_null() {
         return Err(last_null_pointer_err("GDALTranslate"));
@@ -83,34 +32,44 @@ fn _translate(
 
 #[cfg(test)]
 mod tests {
-    use super::{translate, translate_with_progress};
+    use super::{TranslateOptions, translate};
     use crate::gdal_ext::ffi;
+    use crate::raster::translate_to_path_with_progress;
     use gdal::{Dataset, DriverManager};
     use tempfile::tempdir;
 
     fn create_test_geotiff(path: &std::path::Path) {
         let driver =
             DriverManager::get_driver_by_name("GTiff").expect("GTiff driver should be available");
-        let mut dataset = driver
+        let dataset = driver
             .create_with_band_type::<u8, _>(path, 4, 4, 1)
             .expect("test dataset should be created");
-        dataset.flush_cache().expect("flush_cache should succeed");
+        dataset
+            .rasterband(1)
+            .expect("test band")
+            .fill(17., None)
+            .expect("test pixels");
+        dataset.close().expect("test dataset should close");
     }
 
     #[test]
-    fn test_translate() {
+    fn test_translate() -> gdal::errors::Result<()> {
         let tempdir = tempdir().expect("tempdir should be created");
         let src = tempdir.path().join("translate-source.tif");
         let out = tempdir.path().join("translate-output.tif");
         create_test_geotiff(&src);
 
         let dataset = &Dataset::open(&src).expect("fixture should be readable");
-        translate(
-            dataset,
-            &ffi::path_to_c_string(&out).expect("destination path"),
-            None,
-        )
-        .expect("translate should succeed");
+        let options = TranslateOptions::try_new(std::iter::empty::<&str>())?;
+        translate(dataset, &ffi::path_to_c_string(&out)?, options)?.close()?;
+        let output = Dataset::open(&out)?;
+        assert_eq!(output.driver().short_name(), "GTiff");
+        assert_eq!(output.raster_size(), (4, 4));
+        assert_eq!(
+            output.rasterband(1)?.read_band_as::<u8>()?.data(),
+            &[17; 16]
+        );
+        Ok(())
     }
 
     #[test]
@@ -123,16 +82,13 @@ mod tests {
         let dataset = &Dataset::open(&src).expect("fixture should be readable");
         let mut fractions = Vec::new();
 
-        translate_with_progress(
-            dataset,
-            &ffi::path_to_c_string(&out).expect("destination path"),
-            None,
-            |progress| {
-                fractions.push(progress.fraction);
-                true
-            },
-        )
-        .expect("translate_with_progress should succeed");
+        translate_to_path_with_progress(dataset, &out, Vec::new(), |progress| {
+            fractions.push(progress.fraction);
+            true
+        })
+        .expect("translation should succeed")
+        .close()
+        .expect("translated output should close");
 
         assert!(
             !fractions.is_empty(),

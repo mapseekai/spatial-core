@@ -52,7 +52,7 @@ pub(crate) struct SourceInfo {
 }
 
 fn invalid(message: &str) -> PostGisError {
-    PostGisError::InvalidInput(message.into())
+    PostGisError::invalid_input(message.into())
 }
 
 pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> SourceStream<SourceInfo> {
@@ -65,21 +65,22 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
                 "OutDB requires a stable nonempty server path without NUL",
             ));
         }
-        let input = Dataset::open(&source.path).map_err(|e| PostGisError::source(0, e))?;
+        let input = Dataset::open(&source.path).map_err(|e| PostGisError::from_source(0, e))?;
         input.geo_transform().map_err(|_| {
-            PostGisError::Unsupported(
+            PostGisError::unsupported(
                 "input needs an affine geotransform; convert GCP/RPC geolocation explicitly".into(),
             )
         })?;
         for index in 1..=input.raster_count() {
             let band = input
                 .rasterband(index)
-                .map_err(|e| PostGisError::source(0, e))?;
-            if !mask_is_all_valid_or_band_nodata(&band).map_err(|e| PostGisError::source(0, e))?
+                .map_err(|e| PostGisError::from_source(0, e))?;
+            if !mask_is_all_valid_or_band_nodata(&band)
+                .map_err(|e| PostGisError::from_source(0, e))?
                 || band.scale().is_some_and(|v| v != 1.0)
                 || band.offset().is_some_and(|v| v != 0.0)
             {
-                return Err(PostGisError::Unsupported(
+                return Err(PostGisError::unsupported(
                     "shared NoData, independent masks, alpha masks and band scale/offset require explicit conversion".into(),
                 ));
             }
@@ -87,7 +88,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
         let source_size = input.raster_size();
         let mut source_crs = input
             .spatial_ref()
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
         if source_crs.auth_name().is_none()
             && matches!(
                 source_crs.name().as_deref(),
@@ -106,7 +107,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
             return Err(invalid("invalid target SRID"));
         }
         let mut target_crs =
-            SpatialRef::from_epsg(srid as u32).map_err(|e| PostGisError::source(0, e))?;
+            SpatialRef::from_epsg(srid as u32).map_err(|e| PostGisError::from_source(0, e))?;
         source_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
         target_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
         if options.target_srid.is_none() && source_crs != target_crs {
@@ -124,7 +125,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
             let temp = tempfile::Builder::new()
                 .suffix(".vrt")
                 .tempfile()
-                .map_err(|e| PostGisError::source(0, e))?;
+                .map_err(|e| PostGisError::from_source(0, e))?;
             let target = format!("EPSG:{srid}");
             let dataset = warp_to_path_with_progress(
                 &input,
@@ -142,7 +143,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
                 ],
                 |_| !sender.cancellation().is_cancelled(),
             )
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
             warped = Some(temp);
             dataset
         } else {
@@ -152,7 +153,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
         let output_size = dataset.raster_size();
         let transform = dataset
             .geo_transform()
-            .map_err(|e| PostGisError::source(0, e))?;
+            .map_err(|e| PostGisError::from_source(0, e))?;
         if transform.iter().any(|v| !v.is_finite())
             || transform[1] * transform[5] - transform[2] * transform[4] == 0.0
         {
@@ -161,7 +162,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
         let windows = TileWindows::try_new(output_size.0, output_size.1, options.layout)
             .map_err(|e| invalid(&e.0))?;
         if windows.tile_count() > options.limits.max_records {
-            return Err(PostGisError::ResourceLimit(
+            return Err(PostGisError::resource_limit(
                 "raster tile count exceeds limit".into(),
             ));
         }
@@ -201,11 +202,11 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
                 fixed_tiles,
                 tile_size: (first.width, first.height),
             })
-            .map_err(|_| PostGisError::Cancelled)?;
+            .map_err(|_| PostGisError::cancelled())?;
         sender.validate_srid()?;
         for (index, window) in windows.enumerate() {
             if sender.cancellation().is_cancelled() {
-                return Err(PostGisError::Cancelled);
+                return Err(PostGisError::cancelled());
             }
             let encoded_len = if window.width == first.width && window.height == first.height {
                 first_tile_len
@@ -214,7 +215,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
             };
             let encoded = encoder
                 .encode(srid, transform, window, encoded_len)
-                .map_err(|e| PostGisError::source(index as u64 + 1, e))?;
+                .map_err(|e| PostGisError::from_source(index as u64 + 1, e))?;
             sender.send(encoded)?;
         }
         drop(encoder);
@@ -253,7 +254,7 @@ mod tests {
         );
         assert!(matches!(
             stream.metadata().await,
-            Err(PostGisError::ResourceLimit(_))
+            Err(error) if error.is_resource_limit()
         ));
         Ok(())
     }
@@ -279,7 +280,7 @@ mod tests {
             );
             assert!(matches!(
                 stream.metadata().await,
-                Err(PostGisError::Unsupported(_))
+                Err(error) if error.is_unsupported()
             ));
         }
         Ok(())

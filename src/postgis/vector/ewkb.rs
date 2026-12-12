@@ -115,7 +115,7 @@ impl Parser<'_> {
 }
 
 fn invalid() -> PostGisError {
-    PostGisError::InvalidInput("WKB does not match geometry kind, dimensions or length".into())
+    PostGisError::invalid_input("WKB does not match geometry kind, dimensions or length".into())
 }
 
 pub(crate) fn encode(wkb: &[u8], column: &GeometryColumn) -> Result<Vec<u8>> {

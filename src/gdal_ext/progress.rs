@@ -56,22 +56,6 @@ impl<'a> ProgressCallbackState<'a> {
             .unwrap_or_else(|e| e.into_inner())
             .interruption
     }
-
-    pub(crate) fn check(&self) -> gdal::errors::Result<()> {
-        if let Some(reason) = self.interruption() {
-            Err(gdal::errors::GdalError::CplError {
-                class: gdal_sys::CPLErr::CE_Failure,
-                number: 9,
-                msg: match reason {
-                    ErrorKind::CallbackPanicked => "GDAL progress callback panicked",
-                    _ => "GDAL operation cancelled by progress callback",
-                }
-                .into(),
-            })
-        } else {
-            Ok(())
-        }
-    }
 }
 
 pub(crate) const GDAL_PROGRESS_TRAMPOLINE: gdal_sys::GDALProgressFunc = Some(trampoline);
@@ -138,7 +122,7 @@ mod tests {
         assert!(state.native_callback().is_none());
         assert!(state.user_data().is_null());
         assert!(state.interruption().is_none());
-        assert!(state.check().is_ok());
+        assert!(crate::gdal_ext::query::check_progress(&state).is_ok());
     }
 
     #[test]
@@ -236,7 +220,8 @@ mod tests {
                         ErrorKind::Cancelled
                     })
                 );
-                assert!(state.check().is_err());
+                let error = crate::gdal_ext::query::check_progress(&state).unwrap_err();
+                assert_eq!(Some(error.kind()), state.interruption());
             }
             assert_eq!(calls, 1);
         }

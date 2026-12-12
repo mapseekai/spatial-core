@@ -2,8 +2,9 @@
 use deadpool_postgres::{Manager, Pool};
 use spatial_core::postgis::{
     PostGisClient, TableName, WriteControl,
-    raster::{PostGisRasterWriter, RasterSource, TileLayout},
+    raster::{PostGisRasterWriter, RasterSource},
 };
+use spatial_core::raster::tiling::TileLayout;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

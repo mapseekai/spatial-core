@@ -2,7 +2,7 @@ use super::{PostGisError, Result};
 
 fn validate(value: &str) -> Result<()> {
     if value.is_empty() || value.len() > 63 || value.contains('\0') {
-        return Err(PostGisError::InvalidInput(
+        return Err(PostGisError::invalid_input(
             "SQL identifier must contain 1..=63 bytes without NUL".into(),
         ));
     }
