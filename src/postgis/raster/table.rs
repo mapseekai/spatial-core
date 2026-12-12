@@ -97,7 +97,7 @@ pub(super) fn plan(
                  WHERE c.conrelid = $1::text::regclass AND c.contype = 'c' AND a.attname = $2::text::name
              )
              SELECT COALESCE(
-                 $2::text NOT LIKE ALL (ARRAY[
+                 format('%I', $2) NOT LIKE ALL (ARRAY[
                      '% = %', '% @ %', '%st_srid(%', '%st_scalex(%', '%st_scaley(%',
                      '%st_width(%', '%st_height(%', '%st_numbands(%',
                      '%_raster_constraint_pixel_types(%', '%_raster_constraint_nodata_values(%',
@@ -114,7 +114,7 @@ pub(super) fn plan(
                  AND bool_or(starts_with(expr, format('st_samealignment(%I, ', $2)))
                  AND bool_or(starts_with(expr, format('st_envelope(%I) @ ', $2)))
                  AND (NOT $7::text::boolean OR (
-                     $2::text NOT LIKE ALL (ARRAY['%= %', '%ANY (ARRAY[%'])
+                     format('%I', $2) NOT LIKE ALL (ARRAY['%= %', '%ANY (ARRAY[%'])
                      AND bool_or(expr = format('st_width(%I) = %s', $2, $8::text))
                      AND bool_or(expr = format('st_height(%I) = %s', $2, $9::text))
                  )), false)

@@ -293,6 +293,10 @@ mod tests {
                 "band= 1",
                 "x ANY (ARRAY[bad])",
                 "st_numbands(",
+                // The leading SQL quote also matches a LIKE underscore.
+                "raster_constraint_pixel_types(",
+                "raster_constraint_nodata_values(",
+                "raster_constraint_out_db(",
             ] {
                 let err = writer(name, TileLayout::Whole)?
                     .mode(WriteMode::ReplaceTable)
