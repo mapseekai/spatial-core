@@ -20,8 +20,9 @@ fn resampling(value: Resampling) -> &'static str {
 mod tests {
     use super::storage::sidecar;
     use super::*;
+    #[cfg(gdal_3_12)]
+    use crate::config::gdal::GdalOptions;
     use crate::{
-        config::gdal::GdalOptions,
         dataset::{Kind, Source},
         operation::{Control, ErrorKind, OutputState},
     };
