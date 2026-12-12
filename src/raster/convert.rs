@@ -191,7 +191,15 @@ fn run(
     // Keep it outside the result so the failure path can check GDALClose.
     let mut output = None;
     let result = call(&mut callback, &mut output);
-    let native_failed = diagnostics.failures() != 0;
+    // GDAL 3.10 through 3.12.1 can report a failed min/max probe while
+    // successfully creating empty contours. Never mask a second failure.
+    let native_failed = diagnostics.failures() != 0
+        && !(name == "contour"
+            && result.is_ok()
+            && diagnostics.only_failure_is(
+                1, // CPLE_AppDefined
+                "Failed to compute min/max, no valid pixels found in sampling.",
+            ));
     let result = if result.is_ok() && native_failed {
         Err(Error::new(
             ErrorKind::Processing,
@@ -682,6 +690,46 @@ mod tests {
             &[9, 0, 0, 0]
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_successful_contours_tolerate_the_empty_band_min_max_diagnostic() {
+        use gdal_sys::CPLErr::{CE_Failure, CE_None};
+        let probe = |name, status, number, extra| {
+            run_algorithm(
+                name,
+                |_| true,
+                |_, _| {
+                    // SAFETY: static messages have no format arguments.
+                    unsafe {
+                        gdal_sys::CPLError(
+                            CE_Failure,
+                            number,
+                            c"Failed to compute min/max, no valid pixels found in sampling."
+                                .as_ptr(),
+                        );
+                        if extra {
+                            gdal_sys::CPLError(
+                                CE_Failure,
+                                3,
+                                c"private-source: read error".as_ptr(),
+                            );
+                        }
+                    }
+                    Ok(status)
+                },
+            )
+        };
+        assert!(probe("contour", CE_None, 1, false).is_ok());
+        for error in [
+            probe("sieve", CE_None, 1, false).unwrap_err(),
+            probe("contour", CE_Failure, 1, false).unwrap_err(),
+            probe("contour", CE_None, 3, false).unwrap_err(),
+            probe("contour", CE_None, 1, true).unwrap_err(),
+        ] {
+            assert!(error.is_processing());
+            assert_eq!(error.output_state(), OutputState::MayHaveChanged);
+        }
     }
 
     #[test]
@@ -1380,6 +1428,19 @@ mod tests {
         let out = contour_to_path_with_progress(
             &ds,
             &dir.path().join("empty.gpkg"),
+            10.,
+            0.,
+            "height",
+            |_| true,
+        )?;
+        assert_eq!(out.layer(0)?.feature_count(), 0);
+        let mut empty = DriverManager::get_driver_by_name("MEM")?
+            .create_with_band_type::<u8, _>("", 2, 2, 1)?;
+        empty.set_spatial_ref(&SpatialRef::from_epsg(3857)?)?;
+        empty.rasterband(1)?.set_no_data_value(Some(0.))?;
+        let out = contour_to_path_with_progress(
+            &empty,
+            &dir.path().join("empty_byte.gpkg"),
             10.,
             0.,
             "height",

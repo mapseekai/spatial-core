@@ -26,6 +26,7 @@
 | `ReplaceRows` | 返回错误 | 校验结构后 `TRUNCATE TABLE ONLY ... CONTINUE IDENTITY RESTRICT` + `COPY` | 保留原表对象、授权、既有约束与 trigger，延续 identity 序列 |
 
 - 仅支持普通独立表；明确拒绝视图、foreign table、分区父/子表、继承父/子表以及启用 RLS 的目标表。
+- 为栅格表选择列名时，请避开 PostGIS 从约束文本中识别的分隔符和函数片段，例如 `a = b`、`temperature @ 2m`、`st_numbands(`。固定分块还需避开 `band= 1` 这类写法。为保证 `raster_columns` 可读，`Create` 和 `ReplaceTable` 遇到这类歧义会返回 `is_schema_mismatch()` 并回滚。`ReplaceRows` 保留已有约束。
 - 默认要求目标 schema 已存在；自动创建 schema 需显式开启对应选项。本库不执行 `CREATE EXTENSION`，扩展与权限由部署环境准备。
 - 扩展不必安装在 `public`：能力检查在本次已获取连接上定位 `postgis` / `postgis_raster` 所在 schema，事务内通过 `SET LOCAL search_path` 保证内部类型解析并在提交/回滚后恢复原会话设置。
 

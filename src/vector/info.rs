@@ -17,11 +17,13 @@ pub struct OgrFieldType(u32);
 
 impl OgrFieldType {
     /// Original OGR field type code, including unrecognized values.
+    #[must_use]
     pub const fn raw_code(self) -> u32 {
         self.0
     }
 
     /// OGR display name, such as `Integer` or `DateTime`.
+    #[must_use]
     pub fn name(self) -> String {
         if self.0 > gdal_sys::OGRFieldType::OFTMaxType {
             return "Unknown".into();
@@ -36,11 +38,13 @@ pub struct OgrFieldSubtype(u32);
 
 impl OgrFieldSubtype {
     /// Original OGR field subtype code, including unrecognized values.
+    #[must_use]
     pub const fn raw_code(self) -> u32 {
         self.0
     }
 
     /// OGR subtype name, `None` for no subtype or `Unknown` for a new code.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         use gdal_sys::OGRFieldSubType as subtype;
         match self.0 {
@@ -62,11 +66,13 @@ pub struct OgrGeometryType(u32);
 
 impl OgrGeometryType {
     /// Original OGR geometry code, preserving legacy 25D and ISO encodings.
+    #[must_use]
     pub const fn raw_code(self) -> u32 {
         self.0
     }
 
     /// OGR display name including dimensions, or `Unknown` for a new code.
+    #[must_use]
     pub fn name(self) -> String {
         if !self.is_known() {
             return "Unknown".into();
@@ -75,11 +81,13 @@ impl OgrGeometryType {
     }
 
     /// Whether the code declares a recognized Z (elevation) dimension.
+    #[must_use]
     pub fn has_z(self) -> bool {
         self.is_known() && gdal::vector::geometry_type_has_z(self.0)
     }
 
     /// Whether the code declares a recognized M (measure) dimension.
+    #[must_use]
     pub fn has_m(self) -> bool {
         self.is_known() && gdal::vector::geometry_type_has_m(self.0)
     }

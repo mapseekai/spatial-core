@@ -49,6 +49,20 @@ impl Diagnostics {
             .failures
     }
 
+    pub(crate) fn only_failure_is(&self, number: i32, message: &str) -> bool {
+        let captured = self.captured.lock().unwrap_or_else(|e| e.into_inner());
+        captured.failures == 1
+            && captured.report.diagnostics().iter().any(|d| {
+                // GDALRasterBand::ReportError may prefix the dataset and band.
+                d.severity == Severity::Failure
+                    && d.number == number
+                    && !d.truncated
+                    && d.message
+                        .strip_suffix(message)
+                        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(": "))
+            })
+    }
+
     pub(crate) fn take_report(&self) -> Report {
         std::mem::take(
             &mut self

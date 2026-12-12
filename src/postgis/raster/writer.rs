@@ -107,6 +107,8 @@ impl RasterWriteOptions {
         self
     }
     /// Explicit identity and raster column names.
+    /// Creating or replacing a table fails with a schema mismatch if PostGIS
+    /// would parse the raster name as part of a constraint in `raster_columns`.
     #[must_use]
     pub fn columns(mut self, identity: ColumnName, raster: ColumnName) -> Self {
         self.identity = identity;
@@ -254,6 +256,86 @@ mod tests {
             }
             .await;
         other.cleanup().await?;
+        db.cleanup().await?;
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires dedicated PostGIS Raster database"]
+    async fn catalog_rejects_ambiguous_column_names_before_replacing_a_table() -> anyhow::Result<()>
+    {
+        let db = TestDb::try_new().await?;
+        let file = raster_file()?;
+        let result = async {
+            let table = db.table("existing")?;
+            let writer = |name: &str, layout| -> crate::postgis::Result<_> {
+                let options = RasterWriteOptions::default()
+                    .columns(ColumnName::try_new("_id")?, ColumnName::try_new(name)?)
+                    .tile_layout(layout);
+                Ok(PostGisRasterWriter::new(&db.client, table.clone()).options(options))
+            };
+            let source = || RasterSource::new(file.path());
+            let control = WriteControl::default();
+            let safe = "温度 (°C) @2m=1";
+            writer(safe, TileLayout::Whole)?
+                .write(source(), &control)
+                .await?;
+            let read_catalog = || async {
+                db.pool.get().await?.query_one(
+                    "SELECT r_raster_column::text, srid, num_bands, blocksize_x, extent IS NOT NULL
+                     FROM raster_columns WHERE r_table_schema=$1 AND r_table_name='existing'",
+                    &[&db.schema],
+                ).await.map_err(anyhow::Error::from)
+            };
+            for name in [
+                "temperature @ 2m",
+                "a = b",
+                "band= 1",
+                "x ANY (ARRAY[bad])",
+                "st_numbands(",
+            ] {
+                let err = writer(name, TileLayout::Whole)?
+                    .mode(WriteMode::ReplaceTable)
+                    .write(source(), &control)
+                    .await
+                    .unwrap_err();
+                assert!(err.is_schema_mismatch(), "{name}: {err:?}");
+            }
+            let row = read_catalog().await?;
+            assert_eq!(row.get::<_, &str>(0), safe);
+            assert_eq!(row.get::<_, i32>(1), 4326);
+            assert_eq!(row.get::<_, i32>(2), 2);
+            assert_eq!(row.get::<_, i32>(3), 5);
+            assert!(row.get::<_, bool>(4));
+            let original = db
+                .pool
+                .get()
+                .await?
+                .query_one(
+                    &format!(
+                        "SELECT ST_Value({}, 1, 1) FROM {}",
+                        ColumnName::try_new(safe)?.sql(),
+                        table.sql()
+                    ),
+                    &[],
+                )
+                .await?;
+            assert_eq!(original.get::<_, f64>(0), 100.);
+            // No fixed-size constraint is generated for clipped edge tiles.
+            writer("band= 1", TileLayout::tiled(2, 2)?)?
+                .mode(WriteMode::ReplaceTable)
+                .write(source(), &control)
+                .await?;
+            let row = read_catalog().await?;
+            assert_eq!(row.get::<_, &str>(0), "band= 1");
+            assert_eq!(row.get::<_, Option<i32>>(3), None);
+            writer("band= 1", TileLayout::Whole)?
+                .mode(WriteMode::ReplaceRows)
+                .write(source(), &control)
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
         db.cleanup().await?;
         result
     }

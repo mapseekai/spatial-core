@@ -87,6 +87,8 @@ pub(super) fn plan(
         vec![outdb.to_string(); info.schema.bands.len()].join(",")
     );
     // raster_columns can deparse unrelated constraints while their tables are dropped.
+    // Its helpers use LIKE and split_part on CHECK text, even inside quoted names.
+    // Reject ambiguous names with the same patterns before committing a new table.
     let check = FinalSql::Check {
         sql: r"WITH checks AS MATERIALIZED (
                  SELECT pg_catalog.pg_get_expr(c.conbin, c.conrelid, true) AS expr
@@ -95,7 +97,13 @@ pub(super) fn plan(
                  WHERE c.conrelid = $1::text::regclass AND c.contype = 'c' AND a.attname = $2::text::name
              )
              SELECT COALESCE(
-                 bool_or(expr = format('st_srid(%I) = %s', $2, $3::text))
+                 $2::text NOT LIKE ALL (ARRAY[
+                     '% = %', '% @ %', '%st_srid(%', '%st_scalex(%', '%st_scaley(%',
+                     '%st_width(%', '%st_height(%', '%st_numbands(%',
+                     '%_raster_constraint_pixel_types(%', '%_raster_constraint_nodata_values(%',
+                     '%_raster_constraint_out_db(%'
+                 ])
+                 AND bool_or(expr = format('st_srid(%I) = %s', $2, $3::text))
                  AND bool_or(expr = format('st_numbands(%I) = %s', $2, $4::text))
                  AND bool_or(expr = format('_raster_constraint_pixel_types(%I) = %L::text[]', $2, $5::text::text[]))
                  AND bool_or(expr = format('_raster_constraint_out_db(%I) = %L::boolean[]', $2, $6::text::boolean[]))
@@ -106,7 +114,8 @@ pub(super) fn plan(
                  AND bool_or(starts_with(expr, format('st_samealignment(%I, ', $2)))
                  AND bool_or(starts_with(expr, format('st_envelope(%I) @ ', $2)))
                  AND (NOT $7::text::boolean OR (
-                     bool_or(expr = format('st_width(%I) = %s', $2, $8::text))
+                     $2::text NOT LIKE ALL (ARRAY['%= %', '%ANY (ARRAY[%'])
+                     AND bool_or(expr = format('st_width(%I) = %s', $2, $8::text))
                      AND bool_or(expr = format('st_height(%I) = %s', $2, $9::text))
                  )), false)
              FROM checks"
