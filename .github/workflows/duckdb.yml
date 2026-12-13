@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      use_cache:
+        description: Restore the native build cache
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,12 +24,18 @@ jobs:
           - os: macos-15
             platform: osx_arm64
     runs-on: ${{ matrix.os }}
+    # Let a matching tag reuse the main build without cancelling either test run.
+    concurrency:
+      group: duckdb-${{ matrix.platform }}-${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && github.sha || github.run_id }}
+      queue: max
     timeout-minutes: 180
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_INCREMENTAL: "0"
       SPATIAL_CORE_DUCKDB_EXPECT_DEBUG: "1"
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 2G
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
@@ -36,10 +47,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libgdal-dev libclang-dev pkg-config cmake ninja-build autoconf automake libtool
+          sudo apt-get install --yes --no-install-recommends libgdal-dev libclang-dev pkg-config cmake ninja-build autoconf automake libtool ccache
       - name: Install macOS build tools
         if: runner.os == 'macOS'
-        run: brew install llvm pkg-config cmake ninja autoconf automake libtool
+        run: brew install llvm pkg-config cmake ninja autoconf automake libtool ccache
       - name: Install macOS GDAL 3.12.2
         if: runner.os == 'macOS'
         uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
@@ -53,11 +64,31 @@ jobs:
           post-cleanup: all
           micromamba-root-path: ${{ runner.temp }}/micromamba
           micromamba-binary-path: ${{ runner.temp }}/micromamba-bin/micromamba
-      - name: Configure extension paths
+      - name: Configure native build inputs
+        id: native
+        shell: bash
         run: |
           echo "SPATIAL_CORE_DUCKDB_EXTENSION_DIR=$RUNNER_TEMP/duckdb-extensions" >> "$GITHUB_ENV"
           echo "SPATIAL_CORE_DUCKDB_SPATIAL_PUBLIC_KEY=$RUNNER_TEMP/duckdb-extensions/spatial-public.pem" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/duckdb-ccache" >> "$GITHUB_ENV"
+          {
+            c++ --version
+            ccache --version
+            grep -E '^(duckdb|libduckdb-sys) = ' Cargo.toml
+          } | shasum -a 256 | awk '{print "fingerprint=" $1}' >> "$GITHUB_OUTPUT"
+      - name: Restore signed Spatial and C++ objects
+        if: github.event_name != 'workflow_dispatch' || inputs.use_cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: duckdb-${{ matrix.os }}-${{ matrix.platform }}-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('.github/workflows/duckdb.yml', 'scripts/native/build-duckdb-spatial.sh', 'scripts/native/sign-duckdb-spatial.py', 'third_party/duckdb-spatial/*.patch') }}
+          path: &native-paths |
+            ${{ runner.temp }}/duckdb-ccache
+            ${{ runner.temp }}/duckdb-extensions/spatial-build.json
+            ${{ runner.temp }}/duckdb-extensions/spatial-public.pem
+            ${{ runner.temp }}/duckdb-extensions/v2.0.0/${{ matrix.platform }}/spatial.duckdb_extension
       - name: Build and sign patched Spatial
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           umask 077
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/spatial-private.pem"
@@ -72,6 +103,10 @@ jobs:
             "https://extensions.duckdb.org/v2.0.0/$DUCKDB_PLATFORM/httpfs.duckdb_extension.gz" \
             -o "$SPATIAL_CORE_DUCKDB_EXTENSION_DIR/httpfs.duckdb_extension.gz"
           gzip -d "$SPATIAL_CORE_DUCKDB_EXTENSION_DIR/httpfs.duckdb_extension.gz"
+      - name: Enable C++ caching for Cargo
+        run: |
+          ccache --zero-stats
+          echo "CXX=ccache c++" >> "$GITHUB_ENV"
       - name: Linux feature checks
         if: runner.os == 'Linux'
         run: bash scripts/ci/test-duckdb.sh
@@ -93,3 +128,13 @@ jobs:
           export RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -C link-arg=-Wl,-rpath,$GDAL_LIB_DIR"
           bash scripts/ci/check-gdal.sh "$GDAL_HOME" 3.12.2
           bash scripts/ci/test-duckdb.sh
+      - name: Show C++ cache statistics
+        run: ccache --show-stats
+      - name: Save tested native artifacts from main
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: *native-paths

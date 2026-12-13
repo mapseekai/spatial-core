@@ -146,6 +146,14 @@ cargo run --locked --example vector_analysis -- /path/to/polygons.gpkg [LAYER]
 | --- | --- |
 | `.github/workflows/ci.yml` | Ubuntu 24.04（`check.sh` + PostGIS 16/3.5 数据库回归与示例）与 macOS 15（conda GDAL 3.12.2 + `check.sh`） |
 | `.github/workflows/gdal-parquet.yml` | Ubuntu 24.04 与 macOS 15 上的 GDAL 3.12.2 `optional_geoparquet_roundtrip` |
-| `.github/workflows/duckdb.yml` | Ubuntu 24.04（`linux_amd64`）与 macOS 15（`osx_arm64`）冷构建签名 Spatial 并运行 `test-duckdb.sh` |
+| `.github/workflows/duckdb.yml` | Ubuntu 24.04（`linux_amd64`）与 macOS 15（`osx_arm64`）分别安装签名扩展并运行 `test-duckdb.sh` |
 
 CI 尚未覆盖 Windows、真实 AWS S3、TLS PostgreSQL、muparser 正向计算（取决于运行环境的 GDAL 构建选项）以及生产级持续并发负载。
+
+### DuckDB 构建缓存
+
+推送到 `main` 和推送标签时，同一提交、同一平台的任务排队执行，两个平台仍可并行。若 `main` 先通过，标签任务可复用已签名的 Spatial 扩展、公钥、构建清单和 ccache 保存的 C++ 编译结果。标签任务也会独立执行全部测试。若标签先启动且没有可用缓存，两个任务仍可能分别构建。
+
+缓存键包含系统和平台、编译器和 ccache 版本、DuckDB 依赖声明、工作流、原生构建与签名脚本及补丁。只有 `main` 推送的任务通过后才写入缓存。私钥、Cargo 的 `target` 和包含绝对路径的安装目录均不缓存。每次都会下载官方 `httpfs`，重新安装并验签 Spatial，检查 Debug 分配器并执行专项测试。
+
+在 GitHub Actions 手动运行 **DuckDB vector backend** 时，默认从空缓存构建。勾选 `use_cache` 可复测缓存命中，在 **Restore signed Spatial and C++ objects** 和 **Show C++ cache statistics** 步骤查看命中结果。
