@@ -150,7 +150,7 @@ cargo run --locked --example vector_analysis -- /path/to/polygons.gpkg [LAYER]
 
 CI 尚未覆盖 Windows、真实 AWS S3、TLS PostgreSQL、muparser 正向计算（取决于运行环境的 GDAL 构建选项）以及生产级持续并发负载。
 
-DuckDB 功能测试中的 GeoPackage 与 VRT 用例会并行运行。它们不使用 SpatiaLite 函数，因此 `test-duckdb.sh` 只在这一组测试进程中设置 `SPATIALITE_LOAD=NO`，遵循 [GDAL 并行配置约定](POSTGIS.md#6-gdal-配置预算与错误分类)。单独的签名扩展回归与示例沿用默认配置。
+DuckDB 功能测试中的 GeoPackage 与 VRT 用例会并行运行。`test-duckdb.sh` 在并行组中设置 `SPATIALITE_LOAD=NO`，在独立进程中启用 SpatiaLite 执行依赖 `ST_Buffer` 的 SQL 测试并核对该项结果。此做法遵循 [GDAL 并行配置约定](POSTGIS.md#6-gdal-配置预算与错误分类)。单独的签名扩展回归与示例沿用默认配置。
 
 ### DuckDB 构建缓存
 
