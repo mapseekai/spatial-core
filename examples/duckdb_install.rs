@@ -41,7 +41,7 @@ fn main() -> anyhow::Result<()> {
     ))?;
     let platform: String = connection.query_row("PRAGMA platform", [], |row| row.get(0))?;
     let source = directory
-        .join("v2.0.0")
+        .join(connection.version()?)
         .join(platform)
         .join("spatial.duckdb_extension");
     let installed = source

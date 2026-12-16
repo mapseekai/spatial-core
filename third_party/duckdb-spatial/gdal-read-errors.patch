@@ -1,5 +1,5 @@
 diff --git a/src/spatial/modules/gdal/gdal_module.cpp b/src/spatial/modules/gdal/gdal_module.cpp
-index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7c132d011 100644
+index 8c19075e101ec636259ea57d801884c2073ae293..e139b5f89ad9ec4ea6920820d1f3ea006e0dc411 100644
 --- a/src/spatial/modules/gdal/gdal_module.cpp
 +++ b/src/spatial/modules/gdal/gdal_module.cpp
 @@ -12,6 +12,7 @@
@@ -297,7 +297,24 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  
  		switch (arrow_type.GetPhysicalType()) {
  		case ArrowArrayPhysicalType::DICTIONARY_ENCODED:
-@@ -2023,6 +2101,9 @@ namespace gdal_meta {
+@@ -1224,13 +1302,9 @@ auto Statistics(ClientContext &context, const FunctionData *bind_data, column_t
+ 				extent.y_max = bdata.layer_extent.MaxY;
+ 			}
+ 
+-			const auto geom_type = bdata.layer_type % 1000;
+-			const auto vert_type = bdata.layer_type / 1000;
+-
+-			if ((geom_type >= 1) && (geom_type <= 7) && (vert_type >= 0) && (vert_type <= 3)) {
+-				auto &types = GeometryStats::GetTypes(stats);
+-				types.Clear();
+-				types.AddWKBType(static_cast<int32_t>(geom_type));
++			auto types = GeometryTypeSet::Empty();
++			if (types.TryAddWKBType(static_cast<int32_t>(bdata.layer_type))) {
++				GeometryStats::GetTypes(stats) = types;
+ 			}
+ 
+ 			return stats.ToUnique();
+@@ -2023,6 +2097,9 @@ namespace gdal_meta {
  class BindData final : public TableFunctionData {
  public:
  	vector<OpenFileInfo> files;
@@ -307,7 +324,7 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  };
  
  LogicalType GetGeometryFieldType() {
-@@ -2075,6 +2156,8 @@ auto Bind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalT
+@@ -2075,6 +2152,8 @@ auto Bind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalT
  	types.push_back(LogicalType::LIST(GetLayerType()));
  
  	auto result = make_uniq<BindData>();
@@ -316,7 +333,7 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  
  	// For /vsi* paths and GDAL driver-prefixed URLs (e.g., "WFS:https://..."),
  	// bypass MultiFileReader since these are not local file globs.
-@@ -2123,7 +2206,12 @@ static Value GetLayerData(const GDALDatasetUniquePtr &dataset) {
+@@ -2123,7 +2202,12 @@ static Value GetLayerData(const GDALDatasetUniquePtr &dataset) {
  		child_list_t<Value> layer_value_fields;
  
  		layer_value_fields.emplace_back("name", Value(layer->GetName()));
@@ -330,7 +347,7 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  
  		vector<Value> geometry_fields;
  		for (const auto &field : layer->GetLayerDefn()->GetGeomFields()) {
-@@ -2190,6 +2278,7 @@ static Value GetLayerData(const GDALDatasetUniquePtr &dataset) {
+@@ -2190,6 +2274,7 @@ static Value GetLayerData(const GDALDatasetUniquePtr &dataset) {
  }
  
  void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
@@ -338,7 +355,7 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  	auto &bdata = input.bind_data->Cast<BindData>();
  	auto &gstate = input.global_state->Cast<GlobalState>();
  
-@@ -2202,17 +2291,12 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output)
+@@ -2202,17 +2287,12 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output)
  		auto &file = bdata.files[gstate.current_idx];
  		auto prefixed_file_name = file_prefix.AddPrefix(file.path);
  
@@ -362,7 +379,7 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  		}
  
  		output.data[0].SetValue(output_idx, file.path);
-@@ -2223,6 +2307,9 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output)
+@@ -2223,6 +2303,9 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output)
  		output_idx++;
  	}
  
@@ -372,7 +389,7 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  	output.SetChildCardinality(output_idx);
  }
  
-@@ -2245,8 +2332,13 @@ static constexpr auto EXAMPLE = R"(
+@@ -2245,8 +2328,13 @@ static constexpr auto EXAMPLE = R"(
  	)";
  
  static void Register(ExtensionLoader &loader) {
@@ -388,7 +405,7 @@ index 8c19075e101ec636259ea57d801884c2073ae293..d268c50be680b8bbe3d70ed85342efb7
  	loader.RegisterFunction(MultiFileReader::CreateFunctionSet(func));
  
  	InsertionOrderPreservingMap<string> tags;
-@@ -2286,5 +2378,13 @@ void RegisterGDALModule(ExtensionLoader &loader) {
+@@ -2286,5 +2374,13 @@ void RegisterGDALModule(ExtensionLoader &loader) {
  	gdal_copy::Register(loader);
  	gdal_list::Register(loader);
  	gdal_meta::Register(loader);

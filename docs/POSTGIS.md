@@ -2,6 +2,8 @@
 
 `spatial_core::postgis` 提供基于 PostgreSQL COPY 协议的事务化矢量/栅格入库与数据库元数据查询。调用方负责提供 `deadpool_postgres::Pool`、匹配的 TLS connector 及 Tokio runtime；本模块不创建独立连接池、后台 runtime 或业务调度层。
 
+从 spatial-core 0.3.0 起，`PostGisClient::from_pool` 接受 `deadpool-postgres` 0.15 的 `Pool`。直接构造连接池的调用方也需要使用 0.15。
+
 ## 1. 核心类型与职责
 
 | 类型 | 职责 |

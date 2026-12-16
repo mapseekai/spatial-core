@@ -17,13 +17,13 @@ Rust 底层 GIS 库，提供 GDAL 栅格与矢量处理分析、可取消的 Pos
 
 ## 快速接入
 
-在项目的 `Cargo.toml` 中添加 [spatial-core 0.2.0](https://crates.io/crates/spatial-core/0.2.0)。从 0.1.0 升级时，请先查看[迁移说明](#迁移已有调用方)，了解错误处理、OGR 元数据和依赖导入路径的变化。
+在项目的 `Cargo.toml` 中添加 `spatial-core = "0.3.0"`。已有调用方可参考[迁移说明](#迁移已有调用方)核对依赖版本和 API。 [crates.io](https://crates.io/crates/spatial-core/0.3.0)
 
 ```toml
 [dependencies]
-spatial-core = "0.2.0"
+spatial-core = "0.3.0"
 # 如需 DuckDB 后端，用下面这行替换上面的依赖
-# spatial-core = { version = "0.2.0", features = ["duckdb"] }
+# spatial-core = { version = "0.3.0", features = ["duckdb"] }
 ```
 
 本地联调时，可以改用 `spatial-core = { path = "../spatial-core" }` 引用相邻的源码目录。
@@ -132,6 +132,13 @@ async fn import_roads(pool: deadpool_postgres::Pool) -> spatial_core::postgis::R
 本库不从当前工作目录隐式读取配置文件。通过 `GdalOptions::default().set("KEY", "VALUE")?` 传给各操作或 `VectorSource` / `RasterSource`，配置仅作用于执行线程并在退出或 panic 时恢复原值；Debug 输出隐藏配置值。进程初始化阶段可调用 `config::gdal::apply_gdal_options` 或 `config::gdal::load_config_file(path, override_env)`。
 
 ## 迁移已有调用方
+
+### 从 0.2.0 升级
+
+- 使用 `PostGisClient::from_pool` 的项目需将直接依赖更新为 `deadpool-postgres = "0.15"`，并传入该版本的 `Pool`。 [PostGIS 接入说明](docs/POSTGIS.md)
+- 启用 `duckdb` feature 的项目需部署适用于 DuckDB v2.0.1 的签名 Spatial 和官方 httpfs 扩展。直接依赖 `duckdb` 的项目需同步锁定 `=1.20001.0`。 [DuckDB 部署说明](docs/DUCKDB.md#1-构建与扩展部署)
+
+### 从 0.1.0 升级
 
 以下改动会影响旧代码的编译。只使用 Builder 并通过 `?` 传递错误的调用方通常无需调整。
 

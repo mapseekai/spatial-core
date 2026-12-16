@@ -22,7 +22,7 @@
 `third_party/duckdb-spatial/` 包含以下固定版本的补丁及上游许可：
 
 - **Spatial 扩展补丁**（基于 `a3dbcd1781ec26c3a1be9bd622be05b376d6f47a`）：遵循 [Spatial MIT 许可](../third_party/duckdb-spatial/LICENSE)。
-- **DuckDB core 分配器补丁**（基于 v2.0.0 `5766c07b594e344320d13d5ad4f4681f2737f338`）：遵循 [DuckDB MIT 许可](../third_party/duckdb-spatial/DUCKDB-LICENSE.txt)。
+- **DuckDB core 分配器补丁**（基于 v2.0.1 `8d78114e90a53823803660bf821f6073ac87da8c`）：遵循 [DuckDB MIT 许可](../third_party/duckdb-spatial/DUCKDB-LICENSE.txt)。
 - **GDAL 3.12.4 FlatGeobuf NULL 几何补丁**（Copyright (c) 2018–2020 Björn Harrtell，MIT）：附带固定版本 [GDAL 许可声明](../third_party/duckdb-spatial/GDAL-LICENSE.txt)。
 
 ## georust/gdal 代码片段归属

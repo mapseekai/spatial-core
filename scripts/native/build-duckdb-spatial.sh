@@ -26,7 +26,7 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "Supported builds: macOS arm64 and Linux x86_64" >&2; exit 2;;
 esac
 spatial_revision=a3dbcd1781ec26c3a1be9bd622be05b376d6f47a
-duckdb_revision=5766c07b594e344320d13d5ad4f4681f2737f338
+duckdb_revision=8d78114e90a53823803660bf821f6073ac87da8c
 vcpkg_revision=cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
 checkout() {
   local url=$1 directory=$2 revision=$3
@@ -84,19 +84,19 @@ cmake -G Ninja -S "$spatial_source/duckdb" -B "$spatial_source/build/release" \
   -DCMAKE_TOOLCHAIN_FILE="$vcpkg_source/scripts/buildsystems/vcpkg.cmake" \
   -DVCPKG_MANIFEST_DIR="$spatial_source" -DVCPKG_TARGET_TRIPLET="$triplet" -DVCPKG_HOST_TRIPLET="$triplet" -DVCPKG_BUILD=1 \
   -DDUCKDB_EXTENSION_CONFIGS="$spatial_source/extension_config.cmake" \
-  -DDUCKDB_EXPLICIT_PLATFORM="$platform" -DOVERRIDE_GIT_DESCRIBE=v2.0.0 \
+  -DDUCKDB_EXPLICIT_PLATFORM="$platform" -DOVERRIDE_GIT_DESCRIBE=v2.0.1 \
   -DEXTENSION_STATIC_BUILD=1 -DBUILD_EXTENSIONS_ONLY=OFF -DSTATICALLY_LINK_EXTENSIONS=core_functions \
   -DBUILD_UNITTESTS=OFF -DBUILD_SHELL=OFF -DENABLE_UNITTEST_CPP_TESTS=OFF -DDISABLE_UNITY=0
 cmake --build "$spatial_source/build/release" --target spatial_loadable_extension --parallel "$VCPKG_MAX_CONCURRENCY"
 python3 "$repo/scripts/native/sign-duckdb-spatial.py" \
   "$spatial_source/build/release/extension/spatial/spatial.duckdb_extension" \
-  "$output/v2.0.0/$platform/spatial.duckdb_extension" "$private_key"
+  "$output/v2.0.1/$platform/spatial.duckdb_extension" "$private_key"
 openssl pkey -in "$private_key" -pubout -out "$output/spatial-public.pem"
 python3 - "$output" "$patch" "$gdal_patch" "$allocator_patch" "$spatial_revision" "$duckdb_revision" "$vcpkg_revision" "$platform" <<'PY'
 import hashlib, json, pathlib, sys
 output, patch, gdal_patch, allocator_patch = map(pathlib.Path, sys.argv[1:5])
 spatial, duckdb, vcpkg, platform = sys.argv[5:]
-binary = output / 'v2.0.0' / platform / 'spatial.duckdb_extension'
+binary = output / 'v2.0.1' / platform / 'spatial.duckdb_extension'
 sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 (output / 'spatial-build.json').write_text(json.dumps(dict(
     spatial_revision=spatial, duckdb_revision=duckdb, vcpkg_revision=vcpkg,

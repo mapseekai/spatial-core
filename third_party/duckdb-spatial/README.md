@@ -9,7 +9,7 @@ Pinned sources:
 | Component | Revision |
 | --- | --- |
 | [DuckDB Spatial](https://github.com/duckdb/duckdb-spatial) | `a3dbcd1781ec26c3a1be9bd622be05b376d6f47a` |
-| [DuckDB core v2.0.0](https://github.com/duckdb/duckdb) | `5766c07b594e344320d13d5ad4f4681f2737f338` |
+| [DuckDB core v2.0.1](https://github.com/duckdb/duckdb) | `8d78114e90a53823803660bf821f6073ac87da8c` |
 | [vcpkg](https://github.com/microsoft/vcpkg) | `cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3` |
 
 Spatial's pinned manifest/overlays build GDAL 3.12.4, GEOS 3.14.1 and PROJ 9.1.1.
@@ -32,6 +32,8 @@ registers the GDAL patch in the existing vcpkg overlay:
   DuckDB's existing Arrow name deduplication. Only geometry columns receive the
   default `geom` alias; ordinary
   `wkb_geometry` attributes keep their own meaning and values.
+- Preserve the full WKB type in layer statistics when DuckDB accepts it.
+  For unrecognized types, retain extent statistics and leave the type unknown.
 - Expose `spatial_core_gdal_read_contract() = 1` for Rust capability gating.
 - Expose `spatial_core_allocator_contract() = 1` for Debug host compatibility.
 

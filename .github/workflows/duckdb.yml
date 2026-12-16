@@ -86,7 +86,7 @@ jobs:
             ${{ runner.temp }}/duckdb-ccache
             ${{ runner.temp }}/duckdb-extensions/spatial-build.json
             ${{ runner.temp }}/duckdb-extensions/spatial-public.pem
-            ${{ runner.temp }}/duckdb-extensions/v2.0.0/${{ matrix.platform }}/spatial.duckdb_extension
+            ${{ runner.temp }}/duckdb-extensions/v2.0.1/${{ matrix.platform }}/spatial.duckdb_extension
       - name: Build and sign patched Spatial
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -100,7 +100,7 @@ jobs:
         run: |
           mkdir -p "$SPATIAL_CORE_DUCKDB_EXTENSION_DIR"
           curl --fail --silent --show-error --location --retry 2 --max-time 180 \
-            "https://extensions.duckdb.org/v2.0.0/$DUCKDB_PLATFORM/httpfs.duckdb_extension.gz" \
+            "https://extensions.duckdb.org/v2.0.1/$DUCKDB_PLATFORM/httpfs.duckdb_extension.gz" \
             -o "$SPATIAL_CORE_DUCKDB_EXTENSION_DIR/httpfs.duckdb_extension.gz"
           gzip -d "$SPATIAL_CORE_DUCKDB_EXTENSION_DIR/httpfs.duckdb_extension.gz"
       - name: Enable C++ caching for Cargo

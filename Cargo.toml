@@ -1,6 +1,6 @@
 [package]
 name = "spatial-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.98.1"
 description = "Low-level GIS conversion, metadata, and cancellable PostGIS ingestion"
@@ -34,33 +34,33 @@ path = "tests/duckdb/session.rs"
 required-features = ["duckdb"]
 
 [dependencies]
-duckdb = { version = "=1.20000.2", optional = true, features = ["bundled", "parquet", "json"] }
-libduckdb-sys = { version = "=1.20000.2", optional = true }
+duckdb = { version = "=1.20001.0", optional = true, features = ["bundled", "parquet", "json"] }
+libduckdb-sys = { version = "=1.20001.0", optional = true }
 serde_json = { version = "1.0", optional = true }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 futures = "0.3.34"
-tokio = { version = "1.53.1", features = ["sync", "rt", "macros", "time"] }
+tokio = { version = "1.54.2", features = ["sync", "rt", "macros", "time"] }
 gdal = { version = "0.19.0", features = ["bindgen"] }
 gdal-sys = "0.12.0"
-bytes = "1.12.1"
-thiserror = "2.0.20"
-tokio-postgres = "0.7.18"
-deadpool-postgres = "0.14.2"
+bytes = "1.12.2"
+thiserror = "2.0.21"
+tokio-postgres = "0.7.19"
+deadpool-postgres = "0.15.0"
 tempfile = "3.27.0"
-tracing = "0.1.44"
-chrono = "0.4.45"
+tracing = "0.1.45"
+chrono = "0.4.46"
 
 [build-dependencies]
 cc = "1"
 pkg-config = "0.3"
 
 [dev-dependencies]
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "time", "net", "io-util"] }
-tokio-postgres = { version = "0.7.18", features = ["with-chrono-0_4"] }
-uuid = { version = "1.26.1", features = ["v4", "fast-rng"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "time", "net", "io-util"] }
+tokio-postgres = { version = "0.7.19", features = ["with-chrono-0_4"] }
+uuid = { version = "1.29.3", features = ["v4", "fast-rng"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-libc = "0.2.189"
+libc = "0.2.191"
 
 [lints.rust]
 missing_debug_implementations = "warn"

@@ -17,12 +17,12 @@
 ```toml
 [dependencies]
 spatial-core = { path = "../spatial-core", features = ["duckdb"] }
-duckdb = "=1.20000.2"
+duckdb = "=1.20001.0"
 ```
 
 **从旧导入路径迁移**　使用参数或显式标注 Arrow 类型的项目需要添加上面的 `duckdb` 直接依赖。将 `spatial_core::duckdb::Value` 改为 `duckdb::types::Value`，将 `spatial_core::duckdb::arrow` 改为 `duckdb::arrow`。参数和批次沿用绑定提供的类型，无需转换。可运行的 [duckdb_vector 示例](../examples/duckdb_vector.rs) 演示了参数绑定和读取 Arrow 列。
 
-Rust 绑定锁定 `duckdb = 1.20000.2`（bundled 引擎 **v2.0.0**，编译 core、Parquet 与 JSON）。多格式 GDAL 读取使用本仓库修补并签名的 `spatial` 扩展，解决原生 GDAL 错误吞噬、部分批次失败、`ST_Read_Meta` 打开选项一致、FlatGeobuf NULL 几何位图以及 Cargo 默认 Debug 宿主跨模块分配器计数问题。修订版本、补丁细节与许可见 [third_party/duckdb-spatial/README.md](../third_party/duckdb-spatial/README.md)。
+Rust 绑定锁定 `duckdb = 1.20001.0`（bundled 引擎 **v2.0.1**，编译 core、Parquet 与 JSON）。多格式 GDAL 读取使用本仓库修补并签名的 `spatial` 扩展，解决原生 GDAL 错误吞噬、部分批次失败、`ST_Read_Meta` 打开选项一致、FlatGeobuf NULL 几何位图以及 Cargo 默认 Debug 宿主跨模块分配器计数问题。修订版本、补丁细节与许可见 [third_party/duckdb-spatial/README.md](../third_party/duckdb-spatial/README.md)。
 
 构建脚本支持 macOS arm64（`osx_arm64`）与 Linux x86_64（`linux_amd64`），需要 Git、Python 3、C/C++ 编译器、CMake、Ninja、OpenSSL、pkg-config 及 vcpkg 平台工具：
 
@@ -36,7 +36,7 @@ bash scripts/native/build-duckdb-spatial.sh \
 # 下载匹配平台的官方签名 httpfs（Linux x86_64 为 linux_amd64，Apple Silicon 为 osx_arm64）
 platform=osx_arm64
 curl --fail --location --retry 2 --max-time 180 \
-  "https://extensions.duckdb.org/v2.0.0/${platform}/httpfs.duckdb_extension.gz" \
+  "https://extensions.duckdb.org/v2.0.1/${platform}/httpfs.duckdb_extension.gz" \
   -o /your/deployment/duckdb-extensions/httpfs.duckdb_extension.gz
 gzip -d /your/deployment/duckdb-extensions/httpfs.duckdb_extension.gz
 
@@ -48,8 +48,8 @@ SPATIAL_CORE_DUCKDB_SPATIAL_PUBLIC_KEY=/your/trusted/spatial-public.pem \
 
 ### 部署与签名规则
 
-- 部署目录包含 `v2.0.0/<platform>/spatial.duckdb_extension`、`spatial-public.pem`、`spatial-build.json` 与官方签名的 `httpfs.duckdb_extension`。私钥不得进入部署目录。
-- `duckdb_install` 从本地仓库将扩展安装至同目录的 `v2.0.0/<platform>/repositories/spatial_core/`，随后验签加载并校验补丁契约。安装缓存记录绝对路径，移动部署目录后须重新执行安装；上线后保持部署目录不可变，升级使用新目录并重启进程。
+- 部署目录包含 `v2.0.1/<platform>/spatial.duckdb_extension`、`spatial-public.pem`、`spatial-build.json` 与官方签名的 `httpfs.duckdb_extension`。私钥不得进入部署目录。
+- `duckdb_install` 从本地仓库将扩展安装至同目录的 `v2.0.1/<platform>/repositories/spatial_core/`，随后验签加载并校验补丁契约。安装缓存记录绝对路径，移动部署目录后须重新执行安装；上线后保持部署目录不可变，升级使用新目录并重启进程。
 - `Session::open` 仅在私有临时目录绑定调用方显式提供的可信公钥，从稳定安装路径 `LOAD ... FROM spatial_core`；不联网安装扩展、不写用户默认扩展目录，始终保持 `allow_unsigned_extensions = false`。官方 `httpfs` 仍由 DuckDB 官方公钥校验。
 - `spatial_public_key = None` 启用官方扩展兼容模式（要求部署目录根部放置官方 `spatial.duckdb_extension` 与 `httpfs.duckdb_extension`），仅可用于 Release 引擎的 GeoParquet 与空间 SQL；此时 `capabilities().gdal_read_supported` 为 `false`，`Reader::Gdal` 在 I/O 前拒绝。
 - **Debug 宿主兼容性**：Cargo 默认 Debug 构建会启用 DuckDB 分配器计数断言，要求加载包含 `spatial_core_allocator_contract() = 1` 的签名扩展；缺少该契约的旧构件或官方扩展在 `Session::open` 时返回 `Unsupported`，避免触发原生 `SIGABRT`。Spatial 扩展本身必须保持 Release 编译；编译期明确拒绝扩展侧 `DEBUG` / `FORCE_DEBUG` 与宿主自定义 `DUCKDB_DEBUG_ALLOCATION` 指针追踪构建。

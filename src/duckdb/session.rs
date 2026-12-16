@@ -666,7 +666,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut session = test_session(directory.path());
         let capabilities = session.capabilities().unwrap();
-        assert_eq!(capabilities.engine_version, "v2.0.0");
+        assert_eq!(capabilities.engine_version, "v2.0.1");
         assert!(capabilities.gdal_read_supported);
         assert!(
             capabilities
@@ -708,8 +708,9 @@ mod tests {
             .connection
             .query_row("PRAGMA platform", [], |row| row.get(0))
             .unwrap();
+        let engine_version = session.connection.version().unwrap();
         session.close().unwrap();
-        let relative = PathBuf::from("v2.0.0")
+        let relative = PathBuf::from(engine_version)
             .join(platform)
             .join("repositories/spatial_core")
             .join("spatial.duckdb_extension");
