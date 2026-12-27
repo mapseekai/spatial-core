@@ -35,8 +35,8 @@ pub use convert::{
 pub use dem::{Dem, DemAlgorithm, DemMode};
 pub use fill_nodata::FillNodata;
 pub use info::{
-    BandInfo, BandStatistics, Histogram, HistogramOptions, Info, RasterInfo, StatisticsMode,
-    StatisticsOrigin,
+    BandInfo, BandStatistics, Histogram, HistogramOptions, Info, MaskFlags, RasterInfo,
+    StatisticsMode, StatisticsOrigin,
 };
 pub use native::{NativeBuildVrt, NativeDem, NativeRasterize, NativeTranslate, NativeWarp};
 pub use options::{Connectivity, Mask, Resampling};

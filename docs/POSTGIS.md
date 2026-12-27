@@ -54,6 +54,8 @@
 
 ## 4. 矢量数据契约
 
+- `vector::read_metadata` 保留原始字段。`DatabaseColumn::identity_generation()` 将空字符串映射为 `None`，将 `a` 和 `d` 分别映射为 `IdentityGeneration::Always` 和 `ByDefault`，其他编码由 `Unknown(&str)` 原样借用。
+- `VectorMetadata::declared_dimension()` 结合 `geometry_type` 的 Z/M 后缀和 `coordinate_dimension` 轴数返回 `CoordinateDimension`。即使表为空，也能区分同为三轴的 `PointZ`（XYZ）和 `PointM`（XYM）。无类型约束、声明缺失或两者冲突时返回 `None`。
 - **表结构与传输**：通过 `COPY ... FORMAT binary` 写入；默认 `_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`，保留源字段顺序与大小写，名称冲突直接报错。可选文本 ID 游标索引默认关闭。
 - **精确类型映射**：支持 `smallint`/`integer`/`bigint`、`real`/`double precision`、`numeric(p,s)`、`text`/`varchar`/`char`、`boolean`、`date`、`timestamp`/`timestamptz`、`json`/`jsonb` 与 `integer[]`（区分 `NULL` 与空数组）。
   - 文本转 `numeric` 不经过 `f64`，校验精度与标度；超长字符串在客户端拒绝，不依赖截断 cast。

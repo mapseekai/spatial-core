@@ -7,7 +7,7 @@ mod source;
 mod table;
 mod writer;
 
-pub use metadata::{DatabaseColumn, VectorMetadata, read_metadata};
+pub use metadata::{DatabaseColumn, IdentityGeneration, VectorMetadata, read_metadata};
 pub use schema::{
     ColumnSchema, CoordinateDimension, GeometryColumn, GeometryKind, PostgresType, VectorSchema,
 };
