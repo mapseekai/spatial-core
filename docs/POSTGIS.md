@@ -75,7 +75,7 @@
 
 ## 6. GDAL 配置、预算与错误分类
 
-并行读取 VRT 和 GeoPackage 时，请检查 GDAL 链接的 SpatiaLite 版本。我们在 SpatiaLite 5.1.0 上复现了[关闭连接时清理全局 XML 状态](https://www.gaia-gis.it/fossil/libspatialite/tktview/855ef62a68b9ac6e500b54883707b2876c390c01)导致的进程崩溃。若无需 SpatiaLite 函数，请在同一进程里所有相关的 SQLite 和 GeoPackage 读写操作上设置 `SPATIALITE_LOAD=NO`，包括 VRT 引用的源。PostGIS 导入可通过 `VectorSource::gdal_options` 传入该选项。若依赖这些函数，请使用已修复的原生库，或将相关操作隔离到单独的进程。本库保留 GDAL 的默认加载策略。
+并行导入矢量 VRT 与 GeoPackage 时，GDAL 读取源文件的线程可能受到 SpatiaLite 关闭连接时清理共享 XML 状态的影响。无需 SpatiaLite 的工作进程可在单线程启动时调用 `spatial_core::config::gdal::configure_parallel_worker()?`，覆盖后续阻塞读取线程及 VRT 间接引用的源。仅给某个 `VectorSource` 设置选项无法约束同一进程中的其他连接。需要 SpatiaLite 函数的操作请使用独立进程。详见[并行进程与 SpatiaLite](GDAL.md#并行进程与-spatialite)。
 
 - **显式 GDAL 配置**：入库路径不读取 CWD 下的 TOML。通过 `VectorSource::gdal_options` / `RasterSource::gdal_options` 传入 `GdalOptions`，在 blocking worker 线程内生效并自动恢复；`Debug` 输出隐藏配置值。未显式设置 HTTP 超时时，worker 默认应用 30 秒连接与请求超时。进程级配置可使用 `config::gdal::apply_gdal_options` 或 `load_config_file(path, override_env)`。
 - **资源预算（`WriteLimits` 默认值）**：单条编码上限 64 MiB、通道排队上限 128 MiB、矢量最多 1 亿条、栅格最多 100 万 tile、锁等待超时 30 秒。预算约束库内排队内存，不构成进程 RSS 硬上限。

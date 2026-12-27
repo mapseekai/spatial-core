@@ -9,7 +9,61 @@ use std::{
     marker::PhantomData,
     path::Path,
     rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
 };
+
+const PARALLEL_OPTIONS: [(&str, &str); 2] =
+    [("SPATIALITE_LOAD", "NO"), ("GDAL_XML_VALIDATION", "YES")];
+static PARALLEL_WORKER: AtomicBool = AtomicBool::new(false);
+
+/// Configure a dedicated process for parallel GDAL work without SpatiaLite.
+///
+/// Call during single-threaded startup, after loading configuration files and
+/// before opening any datasets or starting workers. This registers drivers
+/// through GDAL's usual lazy initialization and selects
+/// `SPATIALITE_LOAD=NO` and `GDAL_XML_VALIDATION=YES` for this process. Some
+/// SpatiaLite builds clear global libxml2 state when a connection closes, even
+/// after a read-only GeoPackage query. Concurrent OGR VRT validation can then
+/// hang or crash. The policy covers nested sources and temporary outputs too.
+///
+/// Run SQL that needs SpatiaLite in a separate, single-job process. Without
+/// this call the library retains GDAL's defaults. This is a one-way setting.
+/// Do not override it through other GDAL bindings or copies of this crate.
+/// Options created before startup cannot override it during library operations.
+///
+/// # Errors
+/// Returns an invalid option error for a conflicting thread-local setting on
+/// the calling thread, or a configuration error if GDAL rejects a setting.
+pub fn configure_parallel_worker() -> Result<()> {
+    for (key, required) in PARALLEL_OPTIONS {
+        let local = gdal::config::get_thread_local_config_option(key, required)
+            .map_err(ConfigError::from_gdal)?;
+        if !local.eq_ignore_ascii_case(required) {
+            return Err(ConfigError::invalid(
+                "conflicting thread-local GDAL configuration",
+            ));
+        }
+    }
+    // GDALAllRegister may read GDAL_CONFIG_FILE and replace global options.
+    // Use the same once-only registration as Dataset::open.
+    gdal::DriverManager::count();
+    apply_gdal_options(&PARALLEL_OPTIONS)?;
+    PARALLEL_WORKER.store(true, Ordering::Release);
+    Ok(())
+}
+
+fn check_worker_option(key: &str, value: &str) -> Result<()> {
+    if PARALLEL_WORKER.load(Ordering::Acquire)
+        && PARALLEL_OPTIONS.iter().any(|(name, required)| {
+            name.eq_ignore_ascii_case(key) && !required.eq_ignore_ascii_case(value)
+        })
+    {
+        return Err(ConfigError::invalid(
+            "option conflicts with parallel GDAL worker configuration",
+        ));
+    }
+    Ok(())
+}
 
 /// Failure while validating or applying explicit GDAL configuration.
 ///
@@ -154,7 +208,8 @@ impl GdalOptions {
     ///
     /// # Errors
     /// Returns an [invalid option error](ConfigError::is_invalid_option) for an empty key or an embedded NUL
-    /// byte in the key or value. The error omits the key and value.
+    /// byte in the key or value, or a conflict with [parallel worker settings](configure_parallel_worker).
+    /// The error omits the key and value.
     pub fn set(mut self, key: &str, value: &str) -> Result<Self> {
         self.try_set(key, value)?;
         Ok(self)
@@ -175,11 +230,13 @@ impl GdalOptions {
     ///
     /// # Errors
     /// Returns an [invalid option error](ConfigError::is_invalid_option) for an empty key or an embedded NUL
-    /// byte. The error omits the key and value. Existing options remain intact.
+    /// byte, or a conflict with [parallel worker settings](configure_parallel_worker).
+    /// The error omits the key and value. Existing options remain intact.
     pub fn try_set(&mut self, key: &str, value: &str) -> Result<()> {
         if key.is_empty() {
             return Err(ConfigError::invalid("GDAL option key is empty"));
         }
+        check_worker_option(key, value)?;
         let option = |text: &str| CString::new(text).map_err(|_| ConfigError::option_nul());
         self.0.push((option(key)?, option(value)?));
         Ok(())
@@ -192,6 +249,12 @@ impl GdalOptions {
         };
         for (key, value) in &self.0 {
             guard.set(key, value);
+        }
+        // Options built before startup and ambient thread-local overrides have
+        // priority over GDAL's global options. Pin the worker policy until close.
+        if PARALLEL_WORKER.load(Ordering::Acquire) {
+            guard.set(c"SPATIALITE_LOAD", c"NO");
+            guard.set(c"GDAL_XML_VALIDATION", c"YES");
         }
         for key in [c"GDAL_HTTP_TIMEOUT", c"GDAL_HTTP_CONNECTTIMEOUT"] {
             // SAFETY: static key; NULL asks whether any thread/global/env value exists.
@@ -242,16 +305,18 @@ impl Drop for ThreadOptions {
 ///
 /// # Errors
 /// Returns an [invalid option error](ConfigError::is_invalid_option) for an embedded NUL byte in a key or
-/// value. This error omits the key and value.
+/// value, or a conflict with [parallel worker settings](configure_parallel_worker).
+/// This error omits the key and value.
 pub fn apply_gdal_options(options: &[(&str, &str)]) -> Result<()> {
     for (key, value) in options {
+        check_worker_option(key, value)?;
         set_config_option(key, value).map_err(ConfigError::from_gdal)?;
     }
     Ok(())
 }
 
-/// Load a GDAL configuration file (`.ini` format) using GDAL's native
-/// `CPLLoadConfigOptionsFromFile`.
+/// Load a GDAL configuration file (`.ini` format) during single-threaded
+/// startup using GDAL's native `CPLLoadConfigOptionsFromFile`.
 ///
 /// This sets **process-global** config options and path-scoped credentials
 /// so that all threads (including Temporal activity worker threads) can
@@ -263,6 +328,8 @@ pub fn apply_gdal_options(options: &[(&str, &str)]) -> Result<()> {
 ///
 /// `override_env` controls whether file-based values override environment
 /// variables (`true`) or not (`false`).
+/// The two [parallel worker settings](configure_parallel_worker), when enabled,
+/// take precedence over file settings.
 ///
 /// # Errors
 /// Missing files are skipped. Other filesystem probe errors are returned as
@@ -287,6 +354,9 @@ pub fn load_config_file(path: &Path, override_env: bool) -> Result<()> {
     // SAFETY: the NUL-terminated path remains alive throughout the synchronous load.
     unsafe {
         gdal_sys::CPLLoadConfigOptionsFromFile(c_path.as_ptr(), override_env as i32);
+    }
+    if PARALLEL_WORKER.load(Ordering::Acquire) {
+        apply_gdal_options(&PARALLEL_OPTIONS)?;
     }
 
     tracing::info!(
