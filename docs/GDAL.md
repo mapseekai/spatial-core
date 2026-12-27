@@ -132,6 +132,7 @@ fn native_cause(error: &Error) -> Option<&GdalError> {
 
 ### 只读查询（`raster::Info` / `raster::PixelInfo` / `vector::Info`）
 
+- `BandInfo.mask_flags` 保留 GDAL 原始整数。`band.mask_flags()` 返回 `raster::MaskFlags`，可分别检查 `is_all_valid()`、`is_per_dataset()`、`is_alpha()` 和 `is_nodata()`。标志可组合，`bits()` 返回完整原值，`unknown_bits()` 仅返回未识别的位。
 - 统计与直方图默认不计算；矢量要素数与范围默认 `ScanMode::Fast`，不可快速获取时返回 `None`，不触发全表扫描。
 - 统计计算在临时单源派生视图上执行，保留原数据集的地理信息与打开选项，绝不向源文件或 `.aux.xml` PAM 回写。统计针对存储像元值，不自动应用 scale/offset。
 - `PixelInfo` 通过完整六参数仿射逆变换定位（支持旋转影像，不支持仅 GCP/RPC 定位），以 `PixelValue` 精确保留 `Int64`/`UInt64` 原值；计算统计与直方图拒绝 `Int64`/`UInt64` 波段，避免浮点视图改变大整数的 NoData 判定。

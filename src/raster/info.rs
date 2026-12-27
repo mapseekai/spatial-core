@@ -110,6 +110,55 @@ pub struct Histogram {
     /// Whether native sampling was permitted.
     pub approximate: bool,
 }
+
+/// GDAL mask flags for a raster band. Unrecognized bits are retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MaskFlags(i32);
+
+impl MaskFlags {
+    // GDAL's GMF_* values from gdal.h.
+    const ALL_VALID: i32 = 0x01;
+    const PER_DATASET: i32 = 0x02;
+    const ALPHA: i32 = 0x04;
+    const NODATA: i32 = 0x08;
+
+    /// Exact value reported by GDAL, including unknown bits.
+    #[must_use]
+    pub const fn bits(self) -> i32 {
+        self.0
+    }
+
+    /// Bits outside the four flags interpreted by this crate.
+    #[must_use]
+    pub const fn unknown_bits(self) -> i32 {
+        self.0 & !(Self::ALL_VALID | Self::PER_DATASET | Self::ALPHA | Self::NODATA)
+    }
+
+    /// Whether GDAL marks every pixel as valid.
+    #[must_use]
+    pub const fn is_all_valid(self) -> bool {
+        self.0 & Self::ALL_VALID != 0
+    }
+
+    /// Whether the mask is shared by all bands in the dataset.
+    #[must_use]
+    pub const fn is_per_dataset(self) -> bool {
+        self.0 & Self::PER_DATASET != 0
+    }
+
+    /// Whether the mask is an alpha band, which can contain partial opacity.
+    #[must_use]
+    pub const fn is_alpha(self) -> bool {
+        self.0 & Self::ALPHA != 0
+    }
+
+    /// Whether GDAL generates the mask from NoData values.
+    #[must_use]
+    pub const fn is_nodata(self) -> bool {
+        self.0 & Self::NODATA != 0
+    }
+}
+
 /// One band's metadata and explicitly requested analysis.
 #[derive(Debug)]
 pub struct BandInfo {
@@ -127,7 +176,7 @@ pub struct BandInfo {
     pub offset: Option<f64>,
     /// GDAL's color interpretation name.
     pub color_interpretation: String,
-    /// Native GDAL mask flags.
+    /// Native GDAL mask bits. Use [`Self::mask_flags()`] to inspect individual flags.
     pub mask_flags: i32,
     /// Overview dimensions, in the driver's order.
     pub overviews: Vec<(usize, usize)>,
@@ -136,6 +185,15 @@ pub struct BandInfo {
     /// Requested histogram.
     pub histogram: Option<Histogram>,
 }
+
+impl BandInfo {
+    /// Interpret the stored `mask_flags` bits without reopening the dataset.
+    #[must_use]
+    pub const fn mask_flags(&self) -> MaskFlags {
+        MaskFlags(self.mask_flags)
+    }
+}
+
 /// Owned raster metadata. No native handle escapes the operation.
 #[derive(Debug)]
 pub struct RasterInfo {
@@ -533,6 +591,41 @@ fn add_whole_source(dest: &RasterBand<'_>, source: &RasterBand<'_>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_flags_preserve_native_combinations_and_unknown_bits() -> anyhow::Result<()> {
+        use gdal::raster::ColorInterpretation;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("alpha.tif");
+        let dataset = DriverManager::get_driver_by_name("GTiff")?
+            .create_with_band_type::<u8, _>(&path, 2, 1, 2)?;
+        dataset
+            .rasterband(2)?
+            .set_color_interpretation(ColorInterpretation::AlphaBand)?;
+        dataset.close()?;
+        let (mut info, _) = Info::new(&path).run()?.into_parts();
+        assert!(info.bands[1].mask_flags().is_all_valid());
+        let band = &mut info.bands[0];
+        let flags = band.mask_flags();
+        assert_eq!(flags.bits(), band.mask_flags);
+        assert!(flags.is_per_dataset() && flags.is_alpha());
+        assert!(!flags.is_all_valid() && !flags.is_nodata());
+        assert_eq!(flags.unknown_bits(), 0);
+
+        let unknown = i32::MIN | 0x10;
+        for raw in [0, 1, 2, 4, 8, unknown, unknown | 6] {
+            band.mask_flags = raw;
+            let flags = band.mask_flags();
+            assert_eq!(flags.bits(), raw);
+            assert_eq!(flags.unknown_bits(), raw & unknown);
+            assert_eq!(flags.is_all_valid(), raw & 1 != 0);
+            assert_eq!(flags.is_per_dataset(), raw & 2 != 0);
+            assert_eq!(flags.is_alpha(), raw & 4 != 0);
+            assert_eq!(flags.is_nodata(), raw & 8 != 0);
+        }
+        Ok(())
+    }
 
     #[test]
     fn selection_is_validated_before_progress_and_preserves_duplicates() -> anyhow::Result<()> {
