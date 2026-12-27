@@ -55,6 +55,27 @@
 - `GdalOptions` 通过线程局部作用域覆盖打开、执行与关闭全过程，正常退出或 panic 均恢复原线程值。`GDAL_CACHEMAX` 等进程级全局配置仍由应用初始化阶段负责。
 - `Native*` 入口接受 GDAL utility argv 数组（不含程序名、输入输出路径及 shell 引号），保留原生覆盖语义与参数顺序，并在准备阶段按 ASCII 大小写不敏感拒绝 `-oo`、`-if` 与 `--config`。
 
+### 并行进程与 SpatiaLite
+
+在 SpatiaLite 5.1.0 的部分构建中，关闭只读 GeoPackage 连接也会[清理进程共享的 XML 状态](https://www.gaia-gis.it/fossil/libspatialite/tktview/855ef62a68b9ac6e500b54883707b2876c390c01)。此时另一线程若正在校验 OGR 矢量 VRT，就可能停滞或崩溃。不同文件和独立数据集句柄仍共享这份状态。需要考虑 VRT 间接引用的 SQLite / GeoPackage、临时输出及同一进程中直接使用 GDAL 的代码。
+
+无需 SpatiaLite 的专用进程在**单线程启动阶段**先加载应用配置，再调用下列入口。成功后才打开数据集、启动工作线程或接受请求。
+
+```rust
+fn init_worker() -> spatial_core::config::gdal::Result<()> {
+    spatial_core::config::gdal::configure_parallel_worker()
+}
+```
+
+该调用先完成驱动注册，让 GDAL 读取 `GDAL_CONFIG_FILE`，再固定 `SPATIALITE_LOAD=NO` 和 `GDAL_XML_VALIDATION=YES`。这两项是 GDAL 配置，不能通过 `Source::open_option` 设置。它们不会改变任务并行度。原生 XML 校验仍需 GDAL 具备 libxml2 支持并能找到 `ogrvrt.xsd`。
+
+- **高层接口**在 `GdalOptions` 作用域内优先采用这两项设置，覆盖数据集的打开、使用和关闭。早先创建的选项和工作线程上的局部配置无法覆盖它们，退出后恢复原线程值。S3 凭据、超时等其他选项沿用原规则。
+- **低层接口**如 `raster::convert` 使用调用方管理的句柄，依赖进程设置。调用方须确保直接使用 GDAL、其他绑定或其他版本的库时也遵守这两项设置，尤其不要在线程上另行覆盖。
+- 启动线程自身存在冲突的局部配置时，初始化会报错。启用后，本库拒绝通过 `GdalOptions` 和 `apply_gdal_options` 写入冲突值。配置文件加载只限启动阶段，勿在处理请求时重新加载配置或切换进程角色。
+- 需要 **SQLite 方言** `ST_Buffer` 等 SpatiaLite 函数时，由调用方启动独立的单任务进程，在该进程中保留扩展加载并跳过上述初始化。可用多个独立进程并行执行。库不会自动派发任务，也不在同一进程内临时重新启用扩展。
+
+未调用此入口的程序继续使用原配置。已发布的 0.3.0 可在启动时先用 `gdal::DriverManager::count()` 完成驱动注册，再调用 `spatial_core::config::gdal::apply_gdal_options(&[("SPATIALITE_LOAD", "NO"), ("GDAL_XML_VALIDATION", "YES")])?`。旧版本需要应用自行保证后续所有调用都遵守这些设置。
+
 ### 显式关闭、诊断与错误
 
 导入 `spatial_core::control::SpatialError` 后，可用 `category()`、`is_cancelled()`、`has_cleanup_failure()` 和 `is_outcome_unknown()` 判断主错误与清理结果。GDAL 操作可再用 `stage()` 定位执行阶段，或用 `is_invalid_argument()`、`is_unsupported()`、`output_exists()`、`is_callback_panicked()` 等方法细分错误。配置错误提供 `is_invalid_option()`、`is_embedded_nul()`、`is_file_probe()` 和 `is_gdal()`。要查看失败位置，在进程启动前设置 `RUST_LIB_BACKTRACE=1`，再读取错误的 `backtrace()`。

@@ -131,6 +131,8 @@ async fn import_roads(pool: deadpool_postgres::Pool) -> spatial_core::postgis::R
 
 本库不从当前工作目录隐式读取配置文件。通过 `GdalOptions::default().set("KEY", "VALUE")?` 传给各操作或 `VectorSource` / `RasterSource`，配置仅作用于执行线程并在退出或 panic 时恢复原值；Debug 输出隐藏配置值。进程初始化阶段可调用 `config::gdal::apply_gdal_options` 或 `config::gdal::load_config_file(path, override_env)`。
 
+**并行读取矢量 VRT 和 GeoPackage** 时，部分 SpatiaLite 构建在关闭连接时会清理其他线程仍在使用的 XML 状态，导致挂起或崩溃。无需 SpatiaLite 的专用进程可在单线程启动时调用 `spatial_core::config::gdal::configure_parallel_worker()?`。该入口保留 XML 校验和并行度，未调用时沿用 GDAL 默认配置。依赖 SpatiaLite 的 SQL 请在独立进程执行。详见[进程配置与兼容方案](docs/GDAL.md#并行进程与-spatialite)。此入口在当前源码中提供，已发布的 0.3.0 尚不包含。
+
 ## 迁移已有调用方
 
 ### 从 0.2.0 升级
