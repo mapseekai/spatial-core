@@ -229,6 +229,7 @@ mod tests {
             .run_with(&mut Control::default().cancellation(&token))
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Cancelled);
+        assert!(std::error::Error::source(&error).is_none());
         assert_eq!(error.output_state(), OutputState::NotModified);
         assert!(!out.exists());
         for panics in [false, true] {
@@ -239,6 +240,11 @@ mod tests {
             let error = Translate::new(&src, dir.path().join(format!("cancel-{panics}.tif")))
                 .run_with(&mut Control::default().on_progress(&mut callback))
                 .unwrap_err();
+            assert_eq!(error.output_state(), OutputState::MayHaveChanged);
+            assert!(
+                std::error::Error::source(&error)
+                    .is_some_and(|cause| cause.is::<gdal::errors::GdalError>())
+            );
             assert_eq!(
                 error.kind(),
                 if panics {

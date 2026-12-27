@@ -200,6 +200,7 @@ impl Contour {
                     return Err(Error::unsupported("driver did not add the elevation field"));
                 }
                 args.set("ELEV_FIELD".into(), index.to_string());
+                args.validate()?;
                 let args = string_list(&args)?;
                 let band = options::source_band(&prepared.inputs[0], self.band)?;
                 // SAFETY: input band, output layer, option strings and callback remain

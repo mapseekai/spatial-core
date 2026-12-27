@@ -50,7 +50,8 @@
 
 ### 参数分层与配置作用域
 
-- 参数按 GDAL 作用阶段隔离：`Source::open_option`（`-oo`）、`dataset_option`（`-dsco`）、`layer_option`（`-lco`）、`output_open_option`、`creation_option`、`warp_option`、`transformer_option`、`overview_option` 与线程级 `GdalOptions`。所有键值选项的键拒绝 `=`、`:`、空白字符与 NUL。
+- **数据选项**　`Source::open_option`（`-oo`）、`dataset_option`（`-dsco`）、`layer_option`（`-lco`）、`output_open_option`、`creation_option`、`warp_option`、`transformer_option` 和 `overview_option` 按 GDAL 作用阶段分别传入。执行操作时，库会拒绝空键、含 `=`、`:`、空白字符或 NUL 的键，以及含 NUL 的值。
+- **线程配置**　`GdalOptions::set` 和 `try_set` 在写入配置时拒绝空键以及含 NUL 的键或值。键中可以包含 `=`、`:` 或空白字符。通过检查不保证 GDAL 能识别该配置。
 - `GdalOptions` 通过线程局部作用域覆盖打开、执行与关闭全过程，正常退出或 panic 均恢复原线程值。`GDAL_CACHEMAX` 等进程级全局配置仍由应用初始化阶段负责。
 - `Native*` 入口接受 GDAL utility argv 数组（不含程序名、输入输出路径及 shell 引号），保留原生覆盖语义与参数顺序，并在准备阶段按 ASCII 大小写不敏感拒绝 `-oo`、`-if` 与 `--config`。
 

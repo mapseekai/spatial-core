@@ -175,8 +175,8 @@ impl Overlay {
                 let srs = input.spatial_ref().ok_or_else(|| Error::invalid("overlay requires input CRS"))?;
                 let method_srs = method.spatial_ref().ok_or_else(|| Error::invalid("overlay requires method CRS"))?;
                 same_crs(&srs, &method_srs)?;
-                let input_kind = inspect_layer(&mut input, progress)?;
-                let method_kind = inspect_layer(&mut method, progress)?;
+                let input_kind = inspect_layer(&mut input, "input", progress)?;
+                let method_kind = inspect_layer(&mut method, "method", progress)?;
                 if method_kind != 3 || (input_kind != 3 && !matches!(self.operation,
                     OverlayOperation::Intersection | OverlayOperation::Clip | OverlayOperation::Erase)) {
                     return Err(Error::unsupported("supported overlays are polygon/polygon, plus point-or-line/polygon Intersection, Clip and Erase"));
@@ -262,10 +262,12 @@ impl Overlay {
                     spatial_core_overlay(call, input.c_layer(), method.c_layer(), result.c_layer(), ty, aliases.as_ptr(), options.as_ptr(),
                         progress.native_callback(), progress.user_data(), &mut written)
                 });
-                query::check_progress(progress)?;
-                if status.map_err(inspect_error)? != gdal_sys::OGRErr::OGRERR_NONE {
-                    return Err(Error::native(Stage::Execute, last_null_pointer_err("OGR layer overlay")));
-                }
+                let result = match status {
+                    Ok(gdal_sys::OGRErr::OGRERR_NONE) => Ok(()),
+                    Ok(_) => Err(Error::native(Stage::Execute, last_null_pointer_err("OGR layer overlay"))),
+                    Err(error) => Err(inspect_error(error)),
+                };
+                query::finish_progress(progress, result)?;
                 // Other formats may infer a different schema on reopen or simplify singleton Multi geometries.
                 if !matches!(output.driver().short_name().as_str(), "GPKG" | "FlatGeobuf") {
                     let mut error = None;
@@ -471,19 +473,16 @@ fn same_crs(a: &SpatialRef, b: &SpatialRef) -> Result<()> {
 }
 fn inspect_layer(
     layer: &mut impl LayerAccess,
+    role: &str,
     progress: &mut crate::gdal_ext::progress::ProgressCallbackState<'_>,
 ) -> Result<u32> {
-    if layer.defn().geom_fields().count() != 1 {
-        return Err(Error::unsupported(
-            "overlay requires exactly one geometry field",
-        ));
-    }
-    let declared = layer
-        .defn()
-        .geom_fields()
-        .next()
-        .expect("one geometry field")
-        .field_type();
+    let mut fields = layer.defn().geom_fields();
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return Err(Error::unsupported(format!(
+            "overlay {role} requires exactly one geometry field",
+        )));
+    };
+    let declared = field.field_type();
     if !matches!(
         declared,
         OGRwkbGeometryType::wkbUnknown
@@ -674,6 +673,92 @@ mod tests {
 
     const SQUARE: &str = r#"{"type":"Polygon","coordinates":[[[0,0],[2,0],[2,2],[0,2],[0,0]]]}"#;
     const OVERLAP: &str = r#"{"type":"Polygon","coordinates":[[[1,0],[3,0],[3,2],[1,2],[1,0]]]}"#;
+
+    #[test]
+    fn inspection_rejects_zero_and_multiple_geometry_fields() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let csv = dir.path().join("points.csv");
+        std::fs::write(&csv, "x1,y1,x2,y2,label\n1,2,3,4,sample\n")?;
+        let vrt = dir.path().join("points.vrt");
+        std::fs::write(
+            &vrt,
+            r#"<OGRVRTDataSource><OGRVRTLayer name="points">
+            <SrcDataSource relativeToVRT="1">points.csv</SrcDataSource>
+            <GeometryField name="first" encoding="PointFromColumns" x="x1" y="y1"><SRS>EPSG:4326</SRS></GeometryField>
+            <GeometryField name="second" encoding="PointFromColumns" x="x2" y="y2"><SRS>EPSG:4326</SRS></GeometryField>
+        </OGRVRTLayer></OGRVRTDataSource>"#,
+        )?;
+        for (path, count) in [(&csv, 0), (&vrt, 2)] {
+            let dataset = gdal::Dataset::open(path)?;
+            let mut layer = dataset.layer(0)?;
+            assert_eq!(layer.defn().geom_fields().count(), count);
+            let error = query::invoke(&mut Control::default(), |progress| {
+                inspect_layer(&mut layer, "input", progress)
+            })
+            .unwrap_err();
+            assert!(error.is_unsupported());
+        }
+        let valid = dir.path().join("valid.geojson");
+        attributed(&valid, SQUARE, 1)?;
+        let output = dir.path().join("result.gpkg");
+        for (a, b, role) in [(&vrt, &valid, "input"), (&valid, &vrt, "method")] {
+            let error = Overlay::new(a, b, &output).run().unwrap_err();
+            assert!(error.is_unsupported(), "{error}");
+            assert!(
+                error.to_string().contains(&format!("overlay {role} ")),
+                "{error}"
+            );
+            assert!(!output.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interruption_inside_native_overlay_keeps_the_ogr_error() -> anyhow::Result<()> {
+        use crate::operation::{OutputState, Progress};
+        use std::ops::ControlFlow;
+
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("input.geojson");
+        let feature = format!(r#"{{"type":"Feature","properties":{{}},"geometry":{SQUARE}}}"#);
+        std::fs::write(
+            &input,
+            format!(r#"{{"type":"FeatureCollection","features":[{feature},{feature}]}}"#),
+        )?;
+        for panic in [false, true] {
+            let mut in_native_call = false;
+            let mut callback = |progress: &Progress| {
+                if in_native_call {
+                    assert!(!panic, "user callback");
+                    return ControlFlow::Break(());
+                }
+                in_native_call = progress.message == "overlaying layers";
+                ControlFlow::Continue(())
+            };
+            let error = Overlay::new(
+                &input,
+                &input,
+                dir.path().join(format!("cancelled-{panic}.gpkg")),
+            )
+            .run_with(&mut Control::default().on_progress(&mut callback))
+            .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                if panic {
+                    ErrorKind::CallbackPanicked
+                } else {
+                    ErrorKind::Cancelled
+                }
+            );
+            assert_eq!(error.stage(), Stage::Execute);
+            assert_eq!(error.output_state(), OutputState::MayHaveChanged);
+            assert!(
+                std::error::Error::source(&error)
+                    .is_some_and(|e| e.is::<gdal::errors::GdalError>())
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn selected_fields_with_case_ambiguous_sources_fail_before_creation() -> anyhow::Result<()> {

@@ -93,10 +93,13 @@ fn selected_layers(input: &Dataset, options: &TranslateOptions) -> Result<Vec<St
     if options.sql.is_some() {
         return Ok(Vec::new());
     }
-    let names = options
-        .layers
-        .clone()
-        .unwrap_or_else(|| input.layers().map(|layer| layer.name()).collect());
+    let discovered;
+    let names = if let Some(names) = options.layers.as_deref() {
+        names
+    } else {
+        discovered = input.layers().map(|layer| layer.name()).collect::<Vec<_>>();
+        &discovered
+    };
     if names.is_empty() {
         return Err(Error::new(
             ErrorKind::LayerNotFound,
@@ -105,8 +108,10 @@ fn selected_layers(input: &Dataset, options: &TranslateOptions) -> Result<Vec<St
         ));
     }
     let mut resolved = Vec::with_capacity(names.len());
-    for name in &names {
-        validate_layer_name(name)?;
+    for name in names {
+        if options.layers.is_none() {
+            validate_layer_name(name)?;
+        }
         let mut layer = input.layer_by_name(name).map_err(|e| {
             Error::new(
                 ErrorKind::LayerNotFound,

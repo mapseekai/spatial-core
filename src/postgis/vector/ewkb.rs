@@ -6,8 +6,8 @@ struct Parser<'a> {
     output: Vec<u8>,
 }
 
-impl Parser<'_> {
-    fn take(&mut self, size: usize) -> Result<&[u8]> {
+impl<'a> Parser<'a> {
+    fn take(&mut self, size: usize) -> Result<&'a [u8]> {
         if self.input.len() < size {
             return Err(invalid());
         }
@@ -100,15 +100,14 @@ impl Parser<'_> {
             .checked_mul(dimension.axes())
             .and_then(|n| n.checked_mul(8))
             .ok_or_else(invalid)?;
-        if self.input.len() < bytes {
-            return Err(invalid());
-        }
-        for _ in 0..bytes / 8 {
-            let mut value: [u8; 8] = self.take(8)?.try_into().map_err(|_| invalid())?;
-            if !little {
-                value.reverse();
+        let coordinates = self.take(bytes)?;
+        if little {
+            self.output.extend_from_slice(coordinates);
+        } else {
+            for &ordinate in coordinates.as_chunks::<8>().0 {
+                self.output
+                    .extend_from_slice(&u64::from_be_bytes(ordinate).to_le_bytes());
             }
-            self.output.extend_from_slice(&value);
         }
         Ok(())
     }
@@ -154,6 +153,47 @@ mod tests {
             assert_eq!(header_type, 4 | dimension.flags() | 0x20000000);
             assert_eq!(i32::from_le_bytes(encoded[5..9].try_into()?), 4326);
             assert!(encode(&wkb[..wkb.len() - 1], &column).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn linestring_normalizes_each_ordinate_and_requires_exact_length() -> anyhow::Result<()> {
+        for (iso, dimension) in [
+            (2_u32, CoordinateDimension::Xy),
+            (1002, CoordinateDimension::Xyz),
+            (2002, CoordinateDimension::Xym),
+            (3002, CoordinateDimension::Xyzm),
+        ] {
+            let column = GeometryColumn::try_new(
+                "geom",
+                super::super::GeometryKind::LineString,
+                dimension,
+                4326,
+            )?;
+            let mut little = vec![1];
+            let mut big = vec![0];
+            little.extend(iso.to_le_bytes());
+            big.extend(iso.to_be_bytes());
+            little.extend(2_u32.to_le_bytes());
+            big.extend(2_u32.to_be_bytes());
+            for index in 0..2 * dimension.axes() {
+                let value = index as f64 - 2.25;
+                little.extend(value.to_le_bytes());
+                big.extend(value.to_be_bytes());
+            }
+            let encoded = encode(&little, &column)?;
+            assert_eq!(&encoded[9..], &little[5..]);
+            assert_eq!(encode(&big, &column)?, encoded);
+            assert!(
+                encode(&big[..big.len() - 1], &column)
+                    .unwrap_err()
+                    .is_invalid_input()
+            );
+            big.push(0);
+            assert!(encode(&big, &column).unwrap_err().is_invalid_input());
+            little[5..9].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(encode(&little, &column).unwrap_err().is_invalid_input());
         }
         Ok(())
     }

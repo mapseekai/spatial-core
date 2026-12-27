@@ -401,15 +401,15 @@ fn regenerate(
             progress.user_data(),
         )
     });
-    query::check_progress(progress)?;
-    let status = response.map_err(|e| Error::native(Stage::Execute, e))?;
-    if status != gdal_sys::CPLErr::CE_None {
-        return Err(Error::native(
+    let result = match response {
+        Ok(gdal_sys::CPLErr::CE_None) => Ok(()),
+        Ok(_) => Err(Error::native(
             Stage::Execute,
             last_null_pointer_err("GDALRegenerateOverviews"),
-        ));
-    }
-    Ok(())
+        )),
+        Err(error) => Err(Error::native(Stage::Execute, error)),
+    };
+    query::finish_progress(progress, result)
 }
 
 #[cfg(test)]

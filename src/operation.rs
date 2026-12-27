@@ -142,6 +142,7 @@ impl Report {
     }
 
     /// Whether diagnostic entries or message bytes were discarded.
+    #[must_use]
     pub fn diagnostics_truncated(&self) -> bool {
         self.diagnostics_truncated
     }
@@ -325,6 +326,7 @@ impl Error {
         self.stage
     }
     /// Whether the output may already have changed.
+    #[must_use]
     pub fn output_state(&self) -> OutputState {
         self.output_state
     }
@@ -333,6 +335,7 @@ impl Error {
         self.report.diagnostics()
     }
     /// Whether any native diagnostic text or entries were truncated.
+    #[must_use]
     pub fn diagnostics_truncated(&self) -> bool {
         self.report.diagnostics_truncated()
     }

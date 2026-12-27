@@ -2,13 +2,10 @@ use super::{RasterSchema, RasterStorage, RasterWriteOptions, wkb::TileEncoder};
 use crate::{
     config::gdal::GdalOptions,
     gdal_ext::raster::mask_is_all_valid_or_band_nodata,
-    postgis::{PostGisError, stream::SourceStream},
+    postgis::{PostGisError, crs::resolve_target, stream::SourceStream},
     raster::{tiling::TileWindows, warp_to_path_with_progress},
 };
-use gdal::{
-    Dataset,
-    spatial_ref::{AxisMappingStrategy, SpatialRef},
-};
+use gdal::Dataset;
 use std::{fmt, path::PathBuf};
 
 /// Input raster path, independent of any OutDB server reference.
@@ -89,32 +86,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
         let mut source_crs = input
             .spatial_ref()
             .map_err(|e| PostGisError::from_source(0, e))?;
-        if source_crs.auth_name().is_none()
-            && matches!(
-                source_crs.name().as_deref(),
-                Some("Undefined geographic SRS" | "Undefined Cartesian SRS")
-            )
-        {
-            return Err(invalid("source raster has no usable CRS"));
-        }
-        let source_srid = (source_crs.auth_name().as_deref() == Some("EPSG"))
-            .then(|| source_crs.auth_code().ok())
-            .flatten();
-        let srid = options.target_srid.or(source_srid).ok_or_else(|| {
-            invalid("preserving raster CRS requires an EPSG identifier; specify a target")
-        })?;
-        if !(1..=998999).contains(&srid) {
-            return Err(invalid("invalid target SRID"));
-        }
-        let mut target_crs =
-            SpatialRef::from_epsg(srid as u32).map_err(|e| PostGisError::from_source(0, e))?;
-        source_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
-        target_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
-        if options.target_srid.is_none() && source_crs != target_crs {
-            return Err(invalid(
-                "source CRS differs from its EPSG authority; specify an explicit target",
-            ));
-        }
+        let (srid, target_crs) = resolve_target(&mut source_crs, options.target_srid)?;
         let mut warped = None;
         let dataset = if source_crs != target_crs {
             if matches!(options.storage, RasterStorage::OutDb { .. }) {
@@ -228,6 +200,7 @@ pub(crate) fn start(source: RasterSource, options: RasterWriteOptions) -> Source
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gdal::spatial_ref::SpatialRef;
 
     #[test]
     fn raster_source_debug_omits_input_location_and_configuration_values() -> anyhow::Result<()> {
@@ -237,6 +210,21 @@ mod tests {
         assert!(debug.contains("RasterSource"));
         assert!(!debug.contains("fixture-raster-location"));
         assert!(!debug.contains("fixture-config-value"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn outdb_rejects_reprojection_before_producing_a_schema() -> anyhow::Result<()> {
+        let file = crate::postgis::test_support::raster_file()?;
+        let options = RasterWriteOptions::default()
+            .storage(RasterStorage::OutDb {
+                server_path: file.path().to_str().unwrap().into(),
+            })
+            .target_srid(3857);
+        let mut stream = start(RasterSource::new(file.path()), options);
+        assert!(matches!(stream.metadata().await,
+            Err(error) if error.is_invalid_input() && error.to_string().contains("OutDB reprojection")
+        ));
         Ok(())
     }
 

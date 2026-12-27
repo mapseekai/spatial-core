@@ -5,11 +5,11 @@ use super::{
 use crate::{
     config::gdal::GdalOptions,
     gdal_ext::ffi::checked_gdal_call,
-    postgis::{PostGisError, Result, stream::SourceStream},
+    postgis::{PostGisError, Result, crs::resolve_target, stream::SourceStream},
 };
 use gdal::{
     Dataset,
-    spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef},
+    spatial_ref::CoordTransform,
     vector::{
         Feature, FieldValue, LayerAccess, OGRFieldType, OGRwkbGeometryType, geometry_type_flatten,
         geometry_type_has_m, geometry_type_has_z, geometry_type_set_modifier,
@@ -115,35 +115,10 @@ pub(crate) fn start(source: VectorSource, options: VectorWriteOptions) -> Source
         let mut source_crs = layer
             .spatial_ref()
             .ok_or_else(|| input("source has no usable CRS"))?;
-        if source_crs.auth_name().is_none()
-            && matches!(
-                source_crs.name().as_deref(),
-                Some("Undefined geographic SRS" | "Undefined Cartesian SRS")
-            )
-        {
-            return Err(input("source has no usable CRS"));
-        }
-        let source_srid = (source_crs.auth_name().as_deref() == Some("EPSG"))
-            .then(|| source_crs.auth_code().ok())
-            .flatten();
         let explicit_srid = options
             .target_srid
             .or(options.schema.as_ref().map(|s| s.geometry.srid));
-        let srid = explicit_srid
-            .or(source_srid)
-            .ok_or_else(|| input("source CRS has no EPSG identifier; specify a target SRID"))?;
-        if !(1..=998999).contains(&srid) {
-            return Err(input("invalid target SRID"));
-        }
-        let mut target_crs =
-            SpatialRef::from_epsg(srid as u32).map_err(|e| PostGisError::from_source(0, e))?;
-        source_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
-        target_crs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
-        if explicit_srid.is_none() && source_crs != target_crs {
-            return Err(input(
-                "source CRS differs from its EPSG authority; specify an explicit target",
-            ));
-        }
+        let (srid, target_crs) = resolve_target(&mut source_crs, explicit_srid)?;
         let transform = CoordTransform::new(&source_crs, &target_crs)
             .map_err(|e| PostGisError::from_source(0, e))?;
         let shapefile = dataset.driver().short_name() == "ESRI Shapefile";
@@ -416,6 +391,23 @@ fn open_dataset(path: &Path, options: &[String]) -> anyhow::Result<Dataset> {
 mod tests {
     use super::*;
     use crate::{postgis::test_support::points, vector::NativeTranslate};
+
+    #[tokio::test]
+    async fn explicit_target_overrides_the_schema_srid() -> anyhow::Result<()> {
+        let mut original = start(VectorSource::new(points()), VectorWriteOptions::default());
+        let schema = original.metadata().await?.schema;
+        original.stop().await?;
+        assert_eq!(schema.geometry.srid, 4326);
+
+        let options = VectorWriteOptions::default()
+            .schema(schema)
+            .target_srid(3857);
+        let mut projected = start(VectorSource::new(points()), options);
+        let updated = projected.metadata().await?.schema;
+        projected.stop().await?;
+        assert_eq!(updated.geometry.srid, 3857);
+        Ok(())
+    }
 
     #[test]
     fn vector_source_debug_omits_input_location_and_driver_values() -> anyhow::Result<()> {

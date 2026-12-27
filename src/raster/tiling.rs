@@ -140,6 +140,7 @@ impl TileWindows {
         })
     }
     /// Total planned windows, independent of iteration progress.
+    #[must_use]
     pub fn tile_count(&self) -> u64 {
         self.count
     }

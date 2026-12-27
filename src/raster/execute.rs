@@ -6,7 +6,7 @@ use crate::{
         execution::{close, supported_version},
         output,
         progress::ProgressCallbackState,
-        query::{check_progress, finish_progress},
+        query::finish_progress,
         raster::utility,
     },
     operation::{Control, Error, ErrorKind, OutputState, Report, Result, Stage},
@@ -158,24 +158,14 @@ impl Prepared {
             utility::Options::try_new(utility::Kind::Translate, &args).map_err(processing_error)?;
         self.state = OutputState::MayHaveChanged;
         let outcome = options.execute(std::slice::from_ref(input), &self.name, None, progress);
-        self.output = outcome.output;
-        check_progress(progress)?;
-        if outcome.usage_error {
-            return Err(Error::invalid("GDAL rejected materialization options"));
-        }
-        outcome.error.map_or(Ok(()), |e| Err(processing_error(e)))
+        self.finish_utility(outcome, progress, "GDAL rejected materialization options")
     }
     pub fn temporary_path(&mut self, filename: &str) -> Result<PathBuf> {
-        if self.temporary.is_none() {
-            self.isolate_scratch()?;
-        }
-        Ok(self
-            .temporary
-            .as_ref()
-            .expect("scratch directory")
-            .1
-            .path()
-            .join(filename))
+        let directory = match &self.temporary {
+            Some((_, directory)) => directory,
+            None => self.isolate_scratch()?,
+        };
+        Ok(directory.path().join(filename))
     }
 
     fn open_inputs(
@@ -209,19 +199,21 @@ impl Prepared {
         }
         let mut options =
             utility::Options::try_new(kind, args).map_err(|e| Error::native(Stage::Prepare, e))?;
-        let driver = args
+        let is_cog = if let Some(driver) = &self.driver {
+            driver.short_name() == "COG"
+        } else if let Some(pair) = args
             .windows(2)
             .rev()
             .find(|pair| pair[0].eq_ignore_ascii_case("-of") || pair[0].eq_ignore_ascii_case("-f"))
-            .map(|pair| {
-                DriverManager::get_driver_by_name(&pair[1])
-                    .map(|driver| driver.short_name())
-                    .map_err(|e| {
-                        Error::unsupported("output driver is not installed").with_source(e)
-                    })
-            })
-            .transpose()?;
-        self.aliases.add_driver(driver.as_deref())?;
+        {
+            let name = DriverManager::get_driver_by_name(&pair[1])
+                .map_err(|e| Error::unsupported("output driver is not installed").with_source(e))?
+                .short_name();
+            self.aliases.add_driver(Some(&name))?;
+            name == "COG"
+        } else {
+            false
+        };
         if let Some((_, Some(colors))) = dem {
             let colors = native_path(colors)?;
             self.aliases.check_path(colors)?;
@@ -241,22 +233,30 @@ impl Prepared {
                 }
             }
         }
-        if driver.as_deref() == Some("COG") {
+        if is_cog {
             self.isolate_scratch()?;
         }
         self.state = OutputState::MayHaveChanged;
         let outcome = options.execute(&self.inputs, &self.name, dem, progress);
-        self.output = outcome.output;
-        check_progress(progress)?;
-        if outcome.usage_error {
-            return Err(Error::invalid("GDAL rejected the operation arguments"));
-        }
-        if let Some(error) = outcome.error {
-            return Err(processing_error(error));
-        }
-        Ok(())
+        self.finish_utility(outcome, progress, "GDAL rejected the operation arguments")
     }
-    pub fn isolate_scratch(&mut self) -> Result<()> {
+
+    fn finish_utility(
+        &mut self,
+        outcome: utility::Outcome,
+        progress: &ProgressCallbackState<'_>,
+        usage_message: &'static str,
+    ) -> Result<()> {
+        self.output = outcome.output;
+        let result = match (outcome.usage_error, outcome.error) {
+            (true, Some(error)) => Err(Error::invalid(usage_message).with_source(error)),
+            (true, None) => Err(Error::invalid(usage_message)),
+            (false, Some(error)) => Err(processing_error(error)),
+            (false, None) => Ok(()),
+        };
+        finish_progress(progress, result)
+    }
+    pub fn isolate_scratch(&mut self) -> Result<&tempfile::TempDir> {
         // COG and FillNodata unlink predictable scratch names; isolate caller-owned files.
         let configured = gdal::config::get_config_option("CPL_TMPDIR", "")
             .map_err(|e| Error::native(Stage::Prepare, e))?;
@@ -281,8 +281,7 @@ impl Prepared {
             .set("CPL_TMPDIR", name)
             .expect("filesystem path and static key contain no NUL")
             .enter();
-        self.temporary = Some((scope, directory));
-        Ok(())
+        Ok(&self.temporary.insert((scope, directory)).1)
     }
     pub fn create_vector(&mut self) -> Result<()> {
         let options = string_list(&self.creation)?;
@@ -367,8 +366,8 @@ pub(super) fn check_status(status: gdal_sys::CPLErr::Type) -> Result<()> {
     }
 }
 
+/// Convert options already validated by the caller, preserving CSL construction errors.
 pub(super) fn string_list(options: &Options) -> Result<gdal::cpl::CslStringList> {
-    options.validate()?;
     let mut list = gdal::cpl::CslStringList::new();
     for value in options.strings() {
         list.add_string(&value)
@@ -630,6 +629,53 @@ mod tests {
             .sum();
         assert_eq!(area, 3.);
         ds.close()?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_local_probe_failure_precedes_execution() -> anyhow::Result<()> {
+        use crate::operation::{OutputState, Stage};
+        use std::{error::Error as _, io};
+
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("source.tif");
+        fixture(&src, 1, 1, &[7u8])?;
+        let error = NativeTranslate::new(&src, src.join("out.tif"), ["-of", "GTiff"])
+            .run()
+            .unwrap_err();
+        assert_eq!(error.stage(), Stage::Prepare);
+        assert_eq!(error.output_state(), OutputState::NotModified);
+        assert_eq!(
+            error
+                .source()
+                .and_then(|e| e.downcast_ref::<io::Error>())
+                .map(io::Error::kind),
+            Some(io::ErrorKind::NotADirectory)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_dynamic_options_fail_before_opening_inputs() -> anyhow::Result<()> {
+        use crate::operation::{OutputState, Stage};
+
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("missing.tif");
+        let out = dir.path().join("out");
+        for result in [
+            FillNodata::new(&src, &out)
+                .algorithm_option("bad:key", "x")
+                .run(),
+            Polygonize::new(&src, &out)
+                .creation_option("KEY", "x\0y")
+                .run(),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.is_invalid_argument());
+            assert_eq!(error.stage(), Stage::Prepare);
+            assert_eq!(error.output_state(), OutputState::NotModified);
+        }
+        assert!(!out.exists());
         Ok(())
     }
 

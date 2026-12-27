@@ -147,20 +147,28 @@ impl FileIdentity {
     }
 
     fn target(path: &Path) -> Result<Self> {
-        if let Ok(resolved) = path.canonicalize() {
+        // A native output can be a VSI path or a driver connection string.
+        // Local aliases still matter when such a name happens to resolve.
+        let resolve = |part: &Path| match part.canonicalize() {
+            Ok(resolved) => Ok(Some(resolved)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound || is_gdal_name(path) => {
+                Ok(None)
+            }
+            Err(error) => Err(io_error(error)),
+        };
+        if let Some(resolved) = resolve(path)? {
             let metadata = Some(resolved.metadata().map_err(io_error)?);
             return Ok(Self {
                 path: resolved,
                 metadata,
             });
         }
-        let resolved = path
+        let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .canonicalize()
-            .ok()
-            .and_then(|parent| path.file_name().map(|name| parent.join(name)));
+            .unwrap_or_else(|| Path::new("."));
+        let resolved =
+            resolve(parent)?.and_then(|parent| path.file_name().map(|name| parent.join(name)));
         Ok(Self {
             path: resolved.unwrap_or_else(|| path.to_owned()),
             metadata: None,
@@ -187,6 +195,12 @@ impl FileIdentity {
         }
         Ok(())
     }
+}
+
+fn is_gdal_name(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().starts_with(b"/vsi")
+        || matches!(path.components().next(), Some(std::path::Component::Normal(name))
+            if name.as_encoded_bytes().contains(&b':'))
 }
 
 fn output_files(output: &Path, driver: Option<&str>) -> Result<Vec<PathBuf>> {
@@ -406,6 +420,19 @@ fn raster_companions(path: &Path, driver: Option<&str>) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_names_survive_local_path_limits() -> anyhow::Result<()> {
+        let long_name = "x".repeat(512);
+        for name in [
+            format!("PG:dbname={long_name}"),
+            format!("https://example.invalid/{long_name}"),
+            format!("/vsimem/{long_name}"),
+        ] {
+            AliasCheck::try_new(Path::new(&name))?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn creation_reports_uninspectable_paths_before_writing() -> anyhow::Result<()> {

@@ -7,7 +7,7 @@ use crate::{
     config::gdal::GdalOptions,
     dataset::{self, Source},
     gdal_ext::{
-        diagnostics::Diagnostics, progress::ProgressCallbackState, vector::translate as ffi,
+        diagnostics::Diagnostics, progress::ProgressCallbackState, query, vector::translate as ffi,
     },
     operation::{Control, Error, ErrorKind, OutputState, Report, Result, Stage},
 };
@@ -302,33 +302,30 @@ pub(super) fn execute(
         if let Some(created) = outcome.created {
             output = Some(created);
         }
-        if let Some(reason) = progress.interruption() {
-            return Err(Error::new(
-                reason,
-                Stage::Execute,
-                "conversion interrupted by progress control",
-            ));
-        }
-        if outcome.usage_error {
-            return Err(Error::new(
+        let result = if outcome.usage_error {
+            let error = Error::new(
                 ErrorKind::InvalidArgument,
                 Stage::Execute,
                 "GDAL rejected the conversion arguments",
-            ));
-        }
-        if let Some(error) = outcome.error {
-            return Err(Error::native(Stage::Execute, error));
-        }
-        if matches!(&request, Request::Typed(options) if options.error_policy == ErrorPolicy::Abort)
+            );
+            Err(match outcome.error {
+                Some(source) => error.with_source(source),
+                None => error,
+            })
+        } else if let Some(error) = outcome.error {
+            Err(Error::native(Stage::Execute, error))
+        } else if matches!(&request, Request::Typed(options) if options.error_policy == ErrorPolicy::Abort)
             && diagnostics.failures() != failure_count
         {
-            return Err(Error::new(
+            Err(Error::new(
                 ErrorKind::Translate,
                 Stage::Execute,
                 "GDAL reported a failure; inspect diagnostics",
-            ));
-        }
-        Ok(())
+            ))
+        } else {
+            Ok(())
+        };
+        query::finish_progress(&progress, result)
     })();
     let mut failure = result.err();
     close(output, Stage::CloseOutput, &mut failure);
@@ -548,6 +545,41 @@ mod tests {
             let _ = Translate::new(&output, &back).layer_name("points").run()?;
             check_points(&back, driver == "GeoJSON")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn layer_selection_checks_discovered_names_and_resolved_layers_before_writing()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = points(dir.path());
+        let output = dir.path().join("output.gpkg");
+        let invalid = dir.path().join("invalid.geojson");
+        std::fs::write(
+            &invalid,
+            r#"{"type":"FeatureCollection","name":"-invalid","features":[]}"#,
+        )?;
+        for job in [
+            Translate::new(&invalid, &output),
+            Translate::new(&input, &output).layers(Vec::<String>::new()),
+            Translate::new(&input, &output).layers(["points", "POINTS"]),
+            Translate::new(&input, &output)
+                .layers(["points"])
+                .fields(["missing"]),
+        ] {
+            let error = job.run().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.stage(), Stage::Prepare);
+            assert_eq!(error.output_state(), OutputState::NotModified);
+            assert!(!output.exists());
+        }
+        let missing = Translate::new(&input, &output)
+            .layers(["missing"])
+            .run()
+            .unwrap_err();
+        assert_eq!(missing.kind(), ErrorKind::LayerNotFound);
+        assert_eq!(missing.stage(), Stage::Inspect);
+        assert!(!output.exists());
         Ok(())
     }
 
@@ -861,7 +893,22 @@ mod tests {
                 }
             );
             assert_eq!(calls, 1);
+            assert_eq!(error.stage(), Stage::Execute);
             assert_eq!(error.output_state(), OutputState::MayHaveChanged);
+            assert!(matches!(
+                std::error::Error::source(&error)
+                    .and_then(|e| e.downcast_ref::<gdal::errors::GdalError>()),
+                Some(gdal::errors::GdalError::NullPointer {
+                    method_name: "GDALVectorTranslate",
+                    ..
+                })
+            ));
+            assert!(
+                error
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == crate::operation::Severity::Failure)
+            );
         }
         let output = dir.path().join("handled.gpkg");
         let mut callback = |_: &Progress| {

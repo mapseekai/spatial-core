@@ -141,6 +141,7 @@ impl Polygonize {
                 if self.connectivity == Connectivity::Eight {
                     options.set("8CONNECTED".into(), "8".into());
                 }
+                options.validate()?;
                 let options = string_list(&options)?;
                 // SAFETY: borrowed band, optional mask, layer, argv and callback all
                 // remain live until the synchronous algorithm has stopped.
