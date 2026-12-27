@@ -20,6 +20,7 @@
 //! ```
 
 mod connection;
+mod crs;
 mod error;
 mod options;
 mod progress;

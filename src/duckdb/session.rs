@@ -211,10 +211,16 @@ impl Session {
                     continue;
                 }
                 let file = extensions.join(format!("{extension}.duckdb_extension"));
-                if !file.is_file() {
-                    return Err(Error::invalid_input(
-                        "preinstalled spatial/httpfs extension is missing",
-                    ));
+                match file.metadata() {
+                    Ok(metadata) if metadata.is_file() => {}
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error.into());
+                    }
+                    _ => {
+                        return Err(Error::invalid_input(
+                            "preinstalled spatial/httpfs extension is missing",
+                        ));
+                    }
                 }
                 connection
                     .execute_batch(&format!("LOAD {}", literal(path_text(&file)?)?))

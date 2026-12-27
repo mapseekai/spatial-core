@@ -63,7 +63,11 @@ bash scripts/ci/check.sh
 5. 运行 7 个自包含 GDAL 示例及 `inspect` / `vector_analysis` 的非 UTF-8 路径打开边界检查。
 6. `git diff --check`。
 
-离线环境下可在 Cargo cache 就绪后追加 `--offline`。
+依赖缓存齐备后，直接调用 Cargo 时可加 `--offline`。检查脚本不会转发命令行参数。要让脚本中的所有 Cargo 命令离线运行，请设置环境变量。
+
+```sh
+CARGO_NET_OFFLINE=true bash scripts/ci/check.sh
+```
 
 ## 3. 可选 GDAL GeoParquet 测试
 

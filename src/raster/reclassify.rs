@@ -11,7 +11,7 @@ use crate::{
         algorithm::{Algorithm, Argument},
         execution::close,
         progress::ProgressCallbackState,
-        query::{check_progress, inspect_error, pulse},
+        query::{finish_progress, inspect_error, pulse},
         raster::utility,
     },
     operation::{Control, Error, Report, Result, Stage},
@@ -210,15 +210,13 @@ impl Reclassify {
                     ],
                 )
                 .map_err(processing_error)?;
-                let mut outcome =
+                let outcome =
                     view_options.execute(&prepared.inputs, &view_name, None, progress);
-                let mut view = outcome.output.take();
+                let mut view = outcome.output;
                 let mut temporary = None;
                 let result = (|| {
-                    check_progress(progress)?;
-                    if let Some(error) = outcome.error {
-                        return Err(processing_error(error));
-                    }
+                    let result = outcome.error.map_or(Ok(()), |e| Err(processing_error(e)));
+                    finish_progress(progress, result)?;
                     let view = view
                         .as_mut()
                         .ok_or_else(|| Error::invalid("cannot create band view"))?;
@@ -237,7 +235,7 @@ impl Reclassify {
                     algorithm.set("output-data-type", Argument::String(&self.data_type.name()))?;
                     algorithm.set("mapping", Argument::String(&mapping))?;
                     algorithm.execute(progress)?;
-                    temporary = Some(
+                    let classified = temporary.insert(
                         gdal::Dataset::open_ex(
                             &path,
                             gdal::DatasetOptions {
@@ -248,7 +246,6 @@ impl Reclassify {
                         )
                         .map_err(inspect_error)?,
                     );
-                    let classified = temporary.as_ref().expect("temporary raster");
                     let mut band = classified.rasterband(1).map_err(inspect_error)?;
                     band.set_no_data_value(effective_nodata.map(|value| stored(value, self.data_type)))
                         .map_err(inspect_error)?;
@@ -260,7 +257,7 @@ impl Reclassify {
                 })();
                 let mut failure = result.err();
                 close(temporary, Stage::CloseSource, &mut failure);
-                close(view.take(), Stage::CloseSource, &mut failure);
+                close(view, Stage::CloseSource, &mut failure);
                 failure.map_or(Ok(()), Err)
             })
     }

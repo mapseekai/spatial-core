@@ -68,14 +68,17 @@ impl WriteLimits {
     }
 
     /// Maximum encoded record bytes (also raster peak encoding budget).
+    #[must_use]
     pub fn max_record_bytes(self) -> usize {
         self.max_record_bytes
     }
     /// Maximum encoded bytes held in the producer queue.
+    #[must_use]
     pub fn max_queued_bytes(self) -> usize {
         self.max_queued_bytes
     }
     /// Maximum number of records in one write.
+    #[must_use]
     pub fn max_records(self) -> u64 {
         self.max_records
     }

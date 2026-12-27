@@ -1,7 +1,7 @@
 //! The small C algorithm binding missing from gdal-sys 0.12.
 // Signatures follow GDAL 3.12's gdalalgorithm_c.h; no C++ ABI is used.
 #[cfg(gdal_3_12)]
-use crate::gdal_ext::query::check_progress;
+use crate::gdal_ext::query::finish_progress;
 use crate::{
     gdal_ext::{execution::supported_version, progress::ProgressCallbackState},
     operation::{Error, Result},
@@ -207,7 +207,7 @@ impl<'a> Algorithm<'a> {
                     progress.user_data(),
                 )
             });
-            check_progress(progress).and(result)
+            finish_progress(progress, result)
         };
         #[cfg(not(gdal_3_12))]
         let result: Result<()> = {
@@ -234,7 +234,7 @@ impl<'a> Algorithm<'a> {
                 )
             });
             let mut output = None;
-            let result = check_progress(progress).and(result).and_then(|()| {
+            let result = finish_progress(progress, result).and_then(|()| {
                 this.with_arg("output", |arg| {
                     // SAFETY: the dataset-value wrapper is released; its additional dataset reference is retained.
                     let raw = unsafe {
@@ -388,6 +388,39 @@ mod tests {
             if error.kind() == ErrorKind::Unsupported
                 && error.stage() == Stage::Prepare
                 && error.output_state() == OutputState::NotModified));
+    }
+
+    #[cfg(gdal_3_12)]
+    #[test]
+    fn interrupted_runs_keep_the_native_failure_before_finalization() -> anyhow::Result<()> {
+        use crate::operation::{ErrorKind, Stage};
+
+        let input = gdal::DriverManager::get_driver_by_name("MEM")?
+            .create_with_band_type::<u8, _>("", 256, 256, 1)?;
+        let dir = tempfile::tempdir()?;
+        for return_dataset in [false, true] {
+            let path = dir.path().join(format!("cancel-{return_dataset}.tif"));
+            let mut algorithm = Algorithm::try_new(&["raster", "reclassify"])?;
+            algorithm.bind("input", &input)?;
+            algorithm.set("output", Argument::String(path.to_str().unwrap()))?;
+            algorithm.set("output-format", Argument::String("GTiff"))?;
+            algorithm.set("mapping", Argument::String("0=10"))?;
+            let mut cancel = |_| false;
+            let mut progress = ProgressCallbackState::new(&mut cancel);
+            let error = if return_dataset {
+                algorithm.execute_dataset(&mut progress).unwrap_err()
+            } else {
+                algorithm.execute(&mut progress).unwrap_err()
+            };
+            assert_eq!(error.kind(), ErrorKind::Cancelled);
+            assert_eq!(error.stage(), Stage::Execute);
+            assert!(
+                std::error::Error::source(&error)
+                    .is_some_and(|source| source.is::<gdal::errors::GdalError>())
+            );
+        }
+        input.close()?;
+        Ok(())
     }
 
     #[cfg(gdal_3_12)]

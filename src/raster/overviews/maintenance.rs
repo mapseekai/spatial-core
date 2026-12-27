@@ -284,15 +284,15 @@ impl Maintenance {
                         list.as_ptr(),
                     )
                 });
-                query::check_progress(progress)?;
-                let status = result.map_err(|e| Error::native(Stage::Execute, e))?;
-                if status != gdal_sys::CPLErr::CE_None {
-                    return Err(Error::native(
+                let result = match result {
+                    Ok(gdal_sys::CPLErr::CE_None) => Ok(()),
+                    Ok(_) => Err(Error::native(
                         Stage::Execute,
                         last_null_pointer_err("GDALBuildOverviewsEx"),
-                    ));
-                }
-                Ok(())
+                    )),
+                    Err(error) => Err(Error::native(Stage::Execute, error)),
+                };
+                query::finish_progress(progress, result)
             })
         })();
         let mut failure = result.err();

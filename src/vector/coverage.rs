@@ -489,7 +489,9 @@ pub(super) fn run(
                             algorithm.set("tolerance", Argument::Double(tolerance))?;
                             algorithm.set("preserve-boundary", Argument::Boolean(preserve))?;
                         }
-                        Action::Check { .. } => unreachable!(),
+                        Action::Check { .. } => {
+                            unreachable!("Check never creates a processing algorithm")
+                        }
                     }
                     destination.state = OutputState::MayHaveChanged;
                     destination.dataset = Some(algorithm.execute_dataset(progress)?);

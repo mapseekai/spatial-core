@@ -29,6 +29,62 @@ fn missing_extension_directory_preserves_the_filesystem_cause() {
 }
 
 #[test]
+fn missing_extension_and_directory_are_invalid_input() {
+    let extensions = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let check = || {
+        let config = SessionConfig::new(extensions.path(), scratch.path());
+        let error = Session::open(config).unwrap_err();
+        assert!(error.is_invalid_input());
+        assert!(error.source().is_none());
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+    };
+    check();
+    std::fs::create_dir(extensions.path().join("spatial.duckdb_extension")).unwrap();
+    check();
+}
+
+#[cfg(unix)]
+#[test]
+fn extension_symlink_loop_preserves_the_filesystem_cause() {
+    let extensions = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let file = extensions.path().join("spatial.duckdb_extension");
+    std::os::unix::fs::symlink(&file, &file).unwrap();
+
+    let config = SessionConfig::new(extensions.path(), scratch.path());
+    let error = Session::open(config).unwrap_err();
+    assert!(error.is_io());
+    assert_eq!(error.category(), ErrorCategory::Execution);
+    let cause = error
+        .primary()
+        .source()
+        .unwrap()
+        .downcast_ref::<io::Error>()
+        .unwrap();
+    assert_eq!(cause.raw_os_error(), Some(libc::ELOOP));
+    assert!(!format!("{error} {error:?} {error:#?}").contains("spatial.duckdb_extension"));
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn invalid_extension_file_reaches_the_engine_and_cleans_up_scratch() {
+    let extensions = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    std::fs::write(
+        extensions.path().join("spatial.duckdb_extension"),
+        b"invalid",
+    )
+    .unwrap();
+
+    let config = SessionConfig::new(extensions.path(), scratch.path());
+    let error = Session::open(config).unwrap_err();
+    assert!(error.is_engine());
+    assert!(error.stage().unwrap().starts_with("extension load"));
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn credential_debug_omits_sensitive_fields() {
     let s3 = S3Secret {
         scope: "s3://private-bucket".into(),

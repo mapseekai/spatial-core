@@ -1,4 +1,4 @@
-use crate::postgis::{ColumnName, PostGisError, Result};
+use crate::postgis::{ColumnName, PostGisError, Result, crs::SRID_RANGE};
 
 /// PostgreSQL types supported by the exact vector input contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +207,7 @@ impl GeometryColumn {
         dimension: CoordinateDimension,
         srid: i32,
     ) -> Result<Self> {
-        if !(1..=998999).contains(&srid) {
+        if !SRID_RANGE.contains(&srid) {
             return Err(PostGisError::invalid_input(
                 "SRID must be 1..=998999".into(),
             ));
@@ -254,7 +254,7 @@ impl VectorSchema {
                 "identity and geometry names collide".into(),
             ));
         }
-        if !(1..=998999).contains(&self.geometry.srid) {
+        if !SRID_RANGE.contains(&self.geometry.srid) {
             return Err(PostGisError::invalid_input("invalid geometry SRID".into()));
         }
         for (index, column) in self.columns.iter().enumerate() {

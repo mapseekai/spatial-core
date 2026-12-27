@@ -98,6 +98,7 @@ impl Cancellation {
     }
 
     /// Return whether cancellation has been requested.
+    #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Acquire)
     }
