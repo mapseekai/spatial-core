@@ -58,10 +58,12 @@ bash scripts/ci/check.sh
 
 1. `scripts/ci/check-structure.py`：校验独立 manifest、registry 依赖、`snake_case` 路径及单文件测试归属。
 2. `cargo fmt --all --check` 与 `cargo clippy --locked --all-targets -- -D warnings`。
-3. `cargo test --locked`（默认单元测试与 doctest；PostGIS 与可选 GDAL Parquet 项标记 `#[ignore]`，不计入默认通过）。
+3. `bash scripts/ci/test-gdal.sh` 分进程运行默认单元测试、集成测试和 doctest。标记为 `#[ignore]` 的 PostGIS 与可选 GDAL Parquet 测试不计入默认通过。
 4. `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps`。
 5. 运行 7 个自包含 GDAL 示例及 `inspect` / `vector_analysis` 的非 UTF-8 路径打开边界检查。
 6. `git diff --check`。
+
+只运行默认测试时也请使用 `bash scripts/ci/test-gdal.sh`。直接运行 `cargo test` 会绕过进程隔离，在受影响的 SpatiaLite 版本上，并行读写 GeoPackage 和校验 VRT 可能导致进程卡死或崩溃。
 
 依赖缓存齐备后，直接调用 Cargo 时可加 `--offline`。检查脚本不会转发命令行参数。要让脚本中的所有 Cargo 命令离线运行，请设置环境变量。
 
@@ -154,7 +156,7 @@ cargo run --locked --example vector_analysis -- /path/to/polygons.gpkg [LAYER]
 
 CI 尚未覆盖 Windows、真实 AWS S3、TLS PostgreSQL、muparser 正向计算（取决于运行环境的 GDAL 构建选项）以及生产级持续并发负载。
 
-DuckDB 功能测试中的 GeoPackage 与 VRT 用例会并行运行。`test-duckdb.sh` 在并行组中设置 `SPATIALITE_LOAD=NO`，在独立进程中启用 SpatiaLite 执行依赖 `ST_Buffer` 的 SQL 测试并核对该项结果。此做法遵循 [GDAL 并行配置约定](POSTGIS.md#6-gdal-配置预算与错误分类)。单独的签名扩展回归与示例沿用默认配置。
+默认检查和 DuckDB 功能检查共用 `test-gdal.sh`，后者向两组测试都传入 `--features duckdb`。并行组仅为本次命令设置 `SPATIALITE_LOAD=NO`，保留 XML 校验和默认测试并行度。依赖 `ST_Buffer` 的 SQL 用例在独立进程中以 `SPATIALITE_LOAD=YES` 精确运行，脚本要求该用例恰好通过一次，零匹配或被忽略都会使检查失败。详见 [GDAL 并行配置约定](POSTGIS.md#6-gdal-配置预算与错误分类)。签名扩展回归、示例与生产代码沿用原有配置。
 
 ### DuckDB 构建缓存
 
