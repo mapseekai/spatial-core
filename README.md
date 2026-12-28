@@ -17,13 +17,13 @@ Rust 底层 GIS 库，提供 GDAL 栅格与矢量处理分析、可取消的 Pos
 
 ## 快速接入
 
-在项目的 `Cargo.toml` 中添加 `spatial-core = "0.3.0"`。已有调用方可参考[迁移说明](#迁移已有调用方)核对依赖版本和 API。 [crates.io](https://crates.io/crates/spatial-core/0.3.0)
+在项目的 `Cargo.toml` 中添加 `spatial-core = "0.3.1"`。已有调用方可参考[迁移说明](#迁移已有调用方)核对依赖版本和 API。 [crates.io](https://crates.io/crates/spatial-core/0.3.1)
 
 ```toml
 [dependencies]
-spatial-core = "0.3.0"
+spatial-core = "0.3.1"
 # 如需 DuckDB 后端，用下面这行替换上面的依赖
-# spatial-core = { version = "0.3.0", features = ["duckdb"] }
+# spatial-core = { version = "0.3.1", features = ["duckdb"] }
 ```
 
 本地联调时，可以改用 `spatial-core = { path = "../spatial-core" }` 引用相邻的源码目录。
@@ -131,9 +131,16 @@ async fn import_roads(pool: deadpool_postgres::Pool) -> spatial_core::postgis::R
 
 本库不从当前工作目录隐式读取配置文件。通过 `GdalOptions::default().set("KEY", "VALUE")?` 传给各操作或 `VectorSource` / `RasterSource`，配置仅作用于执行线程并在退出或 panic 时恢复原值；Debug 输出隐藏配置值。进程初始化阶段可调用 `config::gdal::apply_gdal_options` 或 `config::gdal::load_config_file(path, override_env)`。
 
-**并行读取矢量 VRT 和 GeoPackage** 时，部分 SpatiaLite 构建在关闭连接时会清理其他线程仍在使用的 XML 状态，导致挂起或崩溃。无需 SpatiaLite 的专用进程可在单线程启动时调用 `spatial_core::config::gdal::configure_parallel_worker()?`。该入口保留 XML 校验和并行度，未调用时沿用 GDAL 默认配置。依赖 SpatiaLite 的 SQL 请在独立进程执行。详见[进程配置与兼容方案](docs/GDAL.md#并行进程与-spatialite)。此入口在当前源码中提供，已发布的 0.3.0 尚不包含。
+**并行读取矢量 VRT 和 GeoPackage** 时，部分 SpatiaLite 构建在关闭连接时会清理其他线程仍在使用的 XML 状态，导致挂起或崩溃。无需 SpatiaLite 的专用进程可在单线程启动时调用 `spatial_core::config::gdal::configure_parallel_worker()?`。该入口保留 XML 校验和并行度，未调用时沿用 GDAL 默认配置。依赖 SpatiaLite 的 SQL 请在独立进程执行。详见[进程配置与兼容方案](docs/GDAL.md#并行进程与-spatialite)。
 
 ## 迁移已有调用方
+
+### 从 0.3.0 升级到 0.3.1
+
+- 如需并行读取 VRT 和 GeoPackage，请按上文在专用进程启动时调用 `configure_parallel_worker()`。仅升级依赖不会改变默认配置。需要 SpatiaLite 的 SQL 请保留在独立进程中。
+- 原有元数据字段继续可用。可用 `BandInfo::mask_flags()` 读取栅格掩膜标志，用 `DatabaseColumn::identity_generation()` 和 `VectorMetadata::declared_dimension()` 读取 PostGIS 自增列生成方式和坐标维度。
+- GDAL 中断会保留原生错误原因。明确的本地输出路径探测错误会在写入前返回。DuckDB 预装扩展探测遇到权限等 I/O 错误时会保留原因，文件缺失仍按无效输入处理。按错误类别或阶段分支的调用方请核对处理逻辑。
+- 8 个只读查询新增 `#[must_use]`。将警告视为错误的项目应使用返回值，或用 `let _ = …;` 明确忽略。
 
 ### 从 0.2.0 升级
 

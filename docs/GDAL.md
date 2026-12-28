@@ -74,7 +74,7 @@ fn init_worker() -> spatial_core::config::gdal::Result<()> {
 - 启动线程自身存在冲突的局部配置时，初始化会报错。启用后，本库拒绝通过 `GdalOptions` 和 `apply_gdal_options` 写入冲突值。配置文件加载只限启动阶段，勿在处理请求时重新加载配置或切换进程角色。
 - 需要 **SQLite 方言** `ST_Buffer` 等 SpatiaLite 函数时，由调用方启动独立的单任务进程，在该进程中保留扩展加载并跳过上述初始化。可用多个独立进程并行执行。库不会自动派发任务，也不在同一进程内临时重新启用扩展。
 
-未调用此入口的程序继续使用原配置。已发布的 0.3.0 可在启动时先用 `gdal::DriverManager::count()` 完成驱动注册，再调用 `spatial_core::config::gdal::apply_gdal_options(&[("SPATIALITE_LOAD", "NO"), ("GDAL_XML_VALIDATION", "YES")])?`。旧版本需要应用自行保证后续所有调用都遵守这些设置。
+未调用此入口的程序继续使用原配置。此入口自 0.3.1 起提供。仍使用 0.3.0 的应用可在启动时先用 `gdal::DriverManager::count()` 完成驱动注册，再调用 `spatial_core::config::gdal::apply_gdal_options(&[("SPATIALITE_LOAD", "NO"), ("GDAL_XML_VALIDATION", "YES")])?`。旧版本需要应用自行保证后续所有调用都遵守这些设置。
 
 ### 显式关闭、诊断与错误
 
